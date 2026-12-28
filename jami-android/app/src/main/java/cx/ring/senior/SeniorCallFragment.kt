@@ -357,12 +357,26 @@ class SeniorCallFragment : BaseSupportFragment<CallPresenter, CallView>(), CallV
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(12) })
 
-        val scroll = ScrollView(context).apply { addView(container) }
+        val scroll = ScrollView(context).apply {
+            addView(container, android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        }
         val alert = MaterialAlertDialogBuilder(context)
             .setView(scroll)
             .show()
         val metrics = resources.displayMetrics
-        val width = (metrics.widthPixels - dp(24)).coerceAtMost(dp(560)).coerceAtLeast(dp(280))
+        val activityWidth = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            try {
+                activity?.windowManager?.currentWindowMetrics?.bounds?.width()?.takeIf { it > 0 }
+            } catch (_: Exception) {
+                null
+            }
+        } else null
+        val screenWidth = activityWidth ?: metrics.widthPixels
+        val maxByScreen = (screenWidth - dp(24)).coerceAtLeast(1)
+        val width = maxByScreen.coerceAtMost(dp(560)).coerceAtLeast(minOf(dp(280), maxByScreen))
         val maxHeight = (metrics.heightPixels * 0.82f).toInt()
         scroll.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),

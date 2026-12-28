@@ -104,7 +104,7 @@
     <string name="senior_nfc_title">Contact via NFC</string>
     <string name="senior_nfc_badge">NFC</string>
     <string name="senior_nfc_waiting">Hold phones together</string>
-    <string name="senior_nfc_hint">Hold the backs of both phones together. Both phones must be unlocked and have OpenCom open.</string>
+    <string name="senior_nfc_hint">Hold the backs of the two phones together. Open this NFC screen on only one phone. Leave the other phone unlocked on its home screen.</string>
     <string name="senior_nfc_disabled">NFC is off. Please turn it on in settings.</string>
     <string name="senior_nfc_unavailable">This phone has no NFC.</string>
     <string name="senior_nfc_error">NFC could not be started.</string>

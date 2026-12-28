@@ -104,7 +104,7 @@
     <string name="senior_nfc_title">Kontakt per NFC</string>
     <string name="senior_nfc_badge">NFC</string>
     <string name="senior_nfc_waiting">Handys aneinander halten</string>
-    <string name="senior_nfc_hint">Legen Sie die Rückseiten der beiden Handys aneinander. Beide Handys müssen entsperrt sein und OpenCom geöffnet haben.</string>
+    <string name="senior_nfc_hint">Legen Sie die Rückseiten der beiden Handys aneinander. Öffnen Sie diesen NFC-Bildschirm nur auf einem Handy. Das andere Handy bleibt entsperrt auf dem Startbildschirm.</string>
     <string name="senior_nfc_disabled">NFC ist aus. Bitte in den Einstellungen einschalten.</string>
     <string name="senior_nfc_unavailable">Dieses Handy hat kein NFC.</string>
     <string name="senior_nfc_error">NFC konnte nicht gestartet werden.</string>

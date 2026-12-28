@@ -1693,6 +1693,20 @@ class SeniorHomeActivity : AppCompatActivity() {
 
     // ---- Senior-friendly dialog helpers -------------------------------------------------------
 
+    private fun seniorDialogWidthPx(): Int {
+        val rootWidth = binding?.root?.width?.takeIf { it > 0 }
+        val wmWidth = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                windowManager.currentWindowMetrics.bounds.width().takeIf { it > 0 }
+            } catch (_: Exception) {
+                null
+            }
+        } else null
+        val screenWidth = rootWidth ?: wmWidth ?: resources.displayMetrics.widthPixels
+        val maxByScreen = (screenWidth - dp(24)).coerceAtLeast(1)
+        return maxByScreen.coerceAtMost(dp(560)).coerceAtLeast(minOf(dp(280), maxByScreen))
+    }
+
     private fun dialogContainer(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         background = roundedBackground(R.color.senior_surface, 24)
@@ -1797,13 +1811,16 @@ class SeniorHomeActivity : AppCompatActivity() {
 
     private fun showSeniorDialog(container: LinearLayout): AlertDialog {
         val scroll = ScrollView(this).apply {
-            addView(container)
+            addView(container, android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
         }
         val dialog = MaterialAlertDialogBuilder(this)
             .setView(scroll)
             .show()
         val metrics = resources.displayMetrics
-        val width = (metrics.widthPixels - dp(24)).coerceAtMost(dp(560)).coerceAtLeast(dp(280))
+        val width = seniorDialogWidthPx()
         // Large system fonts can make dialogs taller than the screen. Cap the window height and
         // let the ScrollView handle the rest so no button gets clipped below the navigation bar.
         val maxHeight = (metrics.heightPixels * 0.82f).toInt()
@@ -1867,13 +1884,18 @@ class SeniorHomeActivity : AppCompatActivity() {
             alert?.dismiss()
         }
 
-        val scroll = ScrollView(this).apply { addView(container) }
+        val scroll = ScrollView(this).apply {
+            addView(container, android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        }
         val dialog = MaterialAlertDialogBuilder(this)
             .setView(scroll)
             .show()
         alert = dialog
         val metrics = resources.displayMetrics
-        val width = (metrics.widthPixels - dp(24)).coerceAtMost(dp(560)).coerceAtLeast(dp(280))
+        val width = seniorDialogWidthPx()
         val maxHeight = (metrics.heightPixels * 0.82f).toInt()
         fun relayout() {
             scroll.measure(
@@ -2436,7 +2458,7 @@ class SeniorHomeActivity : AppCompatActivity() {
             .setView(container)
             .setCancelable(false)
             .show()
-        val width = (resources.displayMetrics.widthPixels - dp(24)).coerceAtMost(dp(560)).coerceAtLeast(dp(280))
+        val width = seniorDialogWidthPx()
         dialog.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
             setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)

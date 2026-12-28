@@ -28,10 +28,14 @@ class SeniorNfcHceService : HostApduService() {
         super.onCreate()
         selectedFile = FILE_NONE
         SeniorSecureStore.migrate(applicationContext)
+        Log.i(TAG, "HCE service created")
     }
 
     override fun processCommandApdu(apdu: ByteArray?, extras: Bundle?): ByteArray {
-        if (apdu == null || apdu.size < 4) return sw(0x6F00)
+        if (apdu == null || apdu.size < 4) {
+            Log.w(TAG, "Invalid APDU")
+            return sw(0x6F00)
+        }
         val cla = apdu[0].toInt() and 0xFF
         val ins = apdu[1].toInt() and 0xFF
         val p1 = apdu[2].toInt() and 0xFF
@@ -51,14 +55,17 @@ class SeniorNfcHceService : HostApduService() {
         val data = apdu.copyOfRange(5, 5 + lc)
         return when {
             data.contentEquals(NDEF_APP_AID) -> {
+                Log.i(TAG, "Selected NDEF AID")
                 selectedFile = FILE_NONE
                 sw(0x9000)
             }
             data.contentEquals(CC_FILE_ID) -> {
+                Log.i(TAG, "Selected CC file")
                 selectedFile = FILE_CC
                 sw(0x9000)
             }
             data.contentEquals(NDEF_FILE_ID) -> {
+                Log.i(TAG, "Selected NDEF file")
                 selectedFile = FILE_NDEF
                 ndefFileCache = buildNdefFile()
                 sw(0x9000)
@@ -84,6 +91,7 @@ class SeniorNfcHceService : HostApduService() {
     private fun buildNdefFile(): ByteArray {
         val id = SeniorSecureStore.getString(applicationContext, PREFS_NFC_CONTACT, KEY_ACCOUNT_ID)?.trim()?.lowercase().orEmpty()
         if (!ID_REGEX.matches(id)) {
+            Log.w(TAG, "No valid NFC account id stored (length=${id.length})")
             return ByteArray(2)
         }
         val name = SeniorSecureStore.getString(applicationContext, PREFS_NFC_CONTACT, KEY_NAME)?.trim().orEmpty().take(60)
@@ -95,6 +103,7 @@ class SeniorNfcHceService : HostApduService() {
                 Log.w(TAG, "NFC contact payload too large: ${message.size}")
                 return ByteArray(2)
             }
+            Log.i(TAG, "Built NDEF contact message: ${message.size} bytes")
             ByteArray(message.size + 2).apply {
                 this[0] = ((message.size shr 8) and 0xFF).toByte()
                 this[1] = (message.size and 0xFF).toByte()
