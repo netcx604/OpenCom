@@ -487,15 +487,21 @@ ContactList::onTrustRequest(const dht::InfoHash& peer_account,
             return false;
 
         if (contact->second.isActive()) {
-            active = true;
-            // Send confirmation
-            if (not confirm)
-                accept = true;
-            if (not contact->second.confirmed) {
+            if (contact->second.confirmed) {
+                active = true;
+                // Send confirmation
+                if (not confirm)
+                    accept = true;
+            } else if (confirm) {
+                // The peer accepted our outgoing trust request: confirm the pending contact.
+                active = true;
                 contact->second.confirmed = true;
                 saveContacts();
                 callbacks_.contactAdded(peer_account.toString(), true);
             }
+            // Both sides have a pending outgoing request (confirm == false).
+            // Do not auto-confirm: keep the contact unconfirmed and expose the
+            // incoming request so the user can verify the pair code first.
         }
     }
     if (not active) {
