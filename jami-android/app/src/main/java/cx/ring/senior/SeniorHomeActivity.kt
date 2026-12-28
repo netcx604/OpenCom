@@ -124,6 +124,7 @@ class SeniorHomeActivity : AppCompatActivity() {
     private var pendingBackupPassword: String? = null
     private var contactVisibleLimit = 30
     private var pendingVisibleLimit = 20
+    private var compactHomeLayout = false
 
     private val refreshRunnable = object : Runnable {
         override fun run() {
@@ -345,28 +346,55 @@ class SeniorHomeActivity : AppCompatActivity() {
         val b = binding ?: return
         val metrics = resources.displayMetrics
         val heightDp = metrics.heightPixels / metrics.density
-        if (heightDp >= 620f) return
-        b.seniorTitle.textSize = 30f
-        b.seniorTitle.setPadding(dp(16), dp(6), dp(16), 0)
-        b.seniorSubtitle.textSize = 21f
-        b.seniorSubtitle.setPadding(dp(16), 0, dp(16), 0)
+        if (heightDp >= 720f) {
+            compactHomeLayout = false
+            return
+        }
+        compactHomeLayout = true
+        val side = dp(12)
+        b.seniorTitle.textSize = 28f
+        b.seniorTitle.setPadding(side, dp(4), side, 0)
+        b.seniorSubtitle.textSize = 20f
+        b.seniorSubtitle.setPadding(side, 0, side, 0)
         b.seniorStatus.textSize = 19f
-        (b.seniorStatus.parent as? View)?.setPadding(dp(16), dp(2), dp(16), 0)
-        b.seniorAddContact.textSize = 25f
-        b.seniorRemoveContact.textSize = 20f
-        b.seniorCallHistory.textSize = 20f
-        b.seniorShowId.textSize = 20f
+        (b.seniorStatus.parent as? View)?.setPadding(side, 0, side, 0)
+        b.seniorPermissionButton.textSize = 21f
+        b.seniorPermissionButton.minHeight = dp(60)
+        b.seniorPermissionButton.setPadding(dp(12), dp(8), dp(12), dp(8))
+        val lpPermission = b.seniorPermissionButton.layoutParams as? LinearLayout.LayoutParams
+        lpPermission?.let {
+            it.marginStart = side
+            it.marginEnd = side
+            it.topMargin = dp(4)
+            b.seniorPermissionButton.layoutParams = it
+        }
+        b.seniorNameButton.textSize = 21f
+        b.seniorNotificationButton.textSize = 21f
+        b.seniorRetryButton.textSize = 22f
+        b.seniorAddContact.textSize = 23f
+        b.seniorRemoveContact.textSize = 19f
+        b.seniorCallHistory.textSize = 19f
+        b.seniorShowId.textSize = 19f
+        b.seniorAddContact.cornerRadius = dp(18)
+        b.seniorRemoveContact.cornerRadius = dp(16)
+        b.seniorCallHistory.cornerRadius = dp(16)
+        b.seniorShowId.cornerRadius = dp(16)
         fun setButtonHeight(v: View, heightDp: Int, topMarginDp: Int) {
             val lp = v.layoutParams as? LinearLayout.LayoutParams ?: return
             lp.height = dp(heightDp)
             lp.topMargin = dp(topMarginDp)
             v.layoutParams = lp
         }
-        setButtonHeight(b.seniorAddContact, 70, 2)
-        setButtonHeight(b.seniorRemoveContact, 52, 4)
-        setButtonHeight(b.seniorCallHistory, 52, 4)
-        setButtonHeight(b.seniorShowId, 52, 4)
-        (b.seniorAddContact.parent as? LinearLayout)?.setPadding(dp(16), dp(4), dp(16), dp(8))
+        setButtonHeight(b.seniorNameButton, 60, 4)
+        setButtonHeight(b.seniorNotificationButton, 60, 4)
+        setButtonHeight(b.seniorRetryButton, 60, 4)
+        setButtonHeight(b.seniorAddContact, 64, 0)
+        setButtonHeight(b.seniorRemoveContact, 48, 4)
+        setButtonHeight(b.seniorCallHistory, 48, 4)
+        setButtonHeight(b.seniorShowId, 48, 4)
+        (b.seniorAddContact.parent as? LinearLayout)?.setPadding(side, dp(4), side, dp(8))
+        (b.seniorEmptyHint.parent as? View)?.setPadding(side, dp(8), side, dp(8))
+        b.seniorEmptyHint.textSize = 21f
     }
 
     override fun onStart() {
@@ -943,8 +971,16 @@ class SeniorHomeActivity : AppCompatActivity() {
         button.setOnClickListener { confirmCallContact(account, contact) }
         button.layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(16) }
+            if (compactHomeLayout) dp(64) else ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(if (compactHomeLayout) 8 else 16) }
+        if (compactHomeLayout) {
+            button.minHeight = dp(64)
+            button.textSize = 22f
+            button.setPadding(dp(16), dp(4), dp(16), dp(4))
+            button.iconSize = dp(28)
+            button.iconPadding = dp(10)
+            button.cornerRadius = dp(18)
+        }
         button.setOnLongClickListener {
             showRenameContactDialog(account, contact)
             true
@@ -970,22 +1006,25 @@ class SeniorHomeActivity : AppCompatActivity() {
         )
     }
 
-    private fun bigButton(label: String, colorRes: Int, heightDp: Float, textSizeSp: Float = 28f): MaterialButton =
-        MaterialButton(this).apply {
+    private fun bigButton(label: String, colorRes: Int, heightDp: Float, textSizeSp: Float = 28f): MaterialButton {
+        val effectiveHeight = if (compactHomeLayout) (heightDp * 0.82f).coerceAtLeast(52f) else heightDp
+        val effectiveTextSize = if (compactHomeLayout) (textSizeSp * 0.9f).coerceAtLeast(18f) else textSizeSp
+        return MaterialButton(this).apply {
             text = label
             isAllCaps = false
-            textSize = textSizeSp
+            textSize = effectiveTextSize
             setTextColor(Color.WHITE)
             backgroundTintList = ColorStateList.valueOf(getColor(colorRes))
-            cornerRadius = dp(24)
-            minimumHeight = dp(heightDp.toInt())
+            cornerRadius = dp(if (compactHomeLayout) 20 else 24)
+            minimumHeight = dp(effectiveHeight.toInt())
             gravity = Gravity.CENTER
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(if (compactHomeLayout) 12 else 16), dp(if (compactHomeLayout) 8 else 12), dp(if (compactHomeLayout) 12 else 16), dp(if (compactHomeLayout) 8 else 12))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
+    }
 
     private fun roundedBackground(colorRes: Int, radiusDp: Int): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
