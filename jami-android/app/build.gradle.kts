@@ -36,8 +36,8 @@ android {
         applicationId = opencomApplicationId
         minSdk = 26
         targetSdk = 37
-        versionCode = (project.findProperty("opencomVersionCode") as String?)?.toIntOrNull() ?: 512
-        versionName = (project.findProperty("opencomVersionName") as String?) ?: "20261228-02"
+        versionCode = (project.findProperty("opencomVersionCode") as String?)?.toIntOrNull() ?: 513
+        versionName = (project.findProperty("opencomVersionName") as String?) ?: "20261228-03"
         buildConfigField("boolean", "SENIOR_MODE", opencomSenior.toString())
         buildConfigField("boolean", "OPENCOM_RELEASE_BEHAVIOR", "true")
         manifestPlaceholders["opencomLabel"] = "@string/app_name"

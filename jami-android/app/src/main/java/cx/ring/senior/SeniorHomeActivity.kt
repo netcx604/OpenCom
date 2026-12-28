@@ -344,12 +344,6 @@ class SeniorHomeActivity : AppCompatActivity() {
 
     private fun applyCompactHomeLayoutIfNeeded() {
         val b = binding ?: return
-        val metrics = resources.displayMetrics
-        val heightDp = metrics.heightPixels / metrics.density
-        if (heightDp >= 720f) {
-            compactHomeLayout = false
-            return
-        }
         compactHomeLayout = true
         val side = dp(12)
         b.seniorTitle.textSize = 28f
