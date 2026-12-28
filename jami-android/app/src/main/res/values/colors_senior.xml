@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="senior_background">#F4F7FB</color>
+    <color name="senior_surface">#FFFFFF</color>
+    <color name="senior_text">#0B1F33</color>
+    <color name="senior_primary">#0B57D0</color>
+    <color name="senior_green">#167A3D</color>
+    <color name="senior_red">#B3261E</color>
+    <color name="senior_orange">#B85C00</color>
+    <color name="senior_neutral">#4A5A6A</color>
+    <color name="senior_call_background">#0B1F33</color>
+    <color name="senior_call_surface">#17324F</color>
+</resources>

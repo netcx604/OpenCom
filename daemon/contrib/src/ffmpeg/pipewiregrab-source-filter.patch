@@ -1,0 +1,2058 @@
+diff --git a/configure b/configure
+index 645a1af072..a00995e73d 100755
+--- a/configure
++++ b/configure
+@@ -263,6 +263,7 @@ External library support:
+   --enable-libopenvino     enable OpenVINO as a DNN module backend
+                            for DNN based filters like dnn_processing [no]
+   --enable-libopus         enable Opus de/encoding via libopus [no]
++  --enable-libpipewire     enable screen grabbing using PipeWire [autodetect]
+   --enable-libplacebo      enable libplacebo library [no]
+   --enable-libpulse        enable Pulseaudio input via libpulse [no]
+   --enable-libqrencode     enable QR encode generation via libqrencode [no]
+@@ -2015,6 +2016,8 @@ EXTERNAL_AUTODETECT_LIBRARY_LIST="
+     bzlib
+     coreimage
+     iconv
++    libpipewire
++    libsystemd
+     libxcb
+     libxcb_shm
+     libxcb_shape
+@@ -3585,6 +3588,7 @@ sharpen_npp_filter_deps="ffnvcodec libnpp"
+ 
+ ddagrab_filter_deps="d3d11va IDXGIOutput1 DXGI_OUTDUPL_FRAME_INFO"
+ gfxcapture_filter_deps="cxx17 threads d3d11va IGraphicsCaptureItemInterop __x_ABI_CWindows_CGraphics_CCapture_CIGraphicsCaptureSession3"
++pipewiregrab_filter_deps="libdrm libpipewire libsystemd pthreads"
+ gfxcapture_filter_extralibs="-lstdc++"
+ scale_d3d11_filter_deps="d3d11va"
+ scale_d3d12_filter_deps="d3d12va ID3D12VideoProcessor"
+@@ -7704,6 +7708,15 @@ if enabled libxcb; then
+     enabled libxcb_xfixes && check_pkg_config libxcb_xfixes xcb-xfixes xcb/xfixes.h xcb_xfixes_get_cursor_image
+ fi
+ 
++if ! disabled libpipewire; then
++    # workaround for https://gitlab.freedesktop.org/pipewire/pipewire/-/issues/3440
++    # in spa/utils/hook.h
++    add_cppflags "-D__LOCALE_C_ONLY"
++fi
++
++enabled libpipewire   && check_pkg_config libpipewire "libpipewire-0.3 >= 0.3.40" pipewire/pipewire.h pw_init
++enabled libsystemd    && check_pkg_config libsystemd  "libsystemd >= 246" systemd/sd-bus.h sd_bus_open_user
++
+ check_func_headers "windows.h" CreateDIBSection "$gdigrab_indev_extralibs"
+ 
+ # check if building for desktop or uwp
+diff --git a/libavfilter/Makefile b/libavfilter/Makefile
+index 6a44504ab3..1cdaf27434 100644
+--- a/libavfilter/Makefile
++++ b/libavfilter/Makefile
+@@ -625,6 +625,7 @@ OBJS-$(CONFIG_NULLSRC_FILTER)                += vsrc_testsrc.o
+ OBJS-$(CONFIG_OPENCLSRC_FILTER)              += vf_program_opencl.o opencl.o
+ OBJS-$(CONFIG_PAL75BARS_FILTER)              += vsrc_testsrc.o
+ OBJS-$(CONFIG_PAL100BARS_FILTER)             += vsrc_testsrc.o
++OBJS-$(CONFIG_PIPEWIREGRAB_FILTER)           += vsrc_pipewiregrab.o
+ OBJS-$(CONFIG_PERLIN_FILTER)                 += vsrc_perlin.o perlin.o
+ OBJS-$(CONFIG_QRENCODE_FILTER)               += qrencode.o textutils.o
+ OBJS-$(CONFIG_QRENCODESRC_FILTER)            += qrencode.o textutils.o
+diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
+index bbd52bbdc7..646c594ceb 100644
+--- a/libavfilter/allfilters.c
++++ b/libavfilter/allfilters.c
+@@ -589,6 +589,7 @@ extern const FFFilter ff_vsrc_openclsrc;
+ extern const FFFilter ff_vsrc_qrencodesrc;
+ extern const FFFilter ff_vsrc_pal75bars;
+ extern const FFFilter ff_vsrc_pal100bars;
++extern const FFFilter ff_vsrc_pipewiregrab;
+ extern const FFFilter ff_vsrc_perlin;
+ extern const FFFilter ff_vsrc_rgbtestsrc;
+ extern const FFFilter ff_vsrc_sierpinski;
+diff --git a/libavfilter/vsrc_pipewiregrab.c b/libavfilter/vsrc_pipewiregrab.c
+new file mode 100644
+index 0000000000..bbed683476
+--- /dev/null
++++ b/libavfilter/vsrc_pipewiregrab.c
+@@ -0,0 +1,1982 @@
++/*
++ * PipeWire input grabber (ScreenCast)
++ * Copyright (C) 2024 Savoir-faire Linux, Inc.
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/**
++ * @file
++ * PipeWireGrab video source
++ * @author Firas Ashkar <firas.ashkar at savoirfairelinux.com>
++ * @author Abhishek Ojha <abhishek.ojha at savoirfairelinux.com>
++ * @author François-Simon Fauteux-Chapleau <francois-simon.fauteux-chapleau at
++ * savoirfairelinux.com>
++ */
++
++#include <drm.h>
++#include <drm_fourcc.h>
++#include <drm_mode.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <inttypes.h>
++#include <pipewire/pipewire.h>
++
++#include <pipewire/thread-loop.h>
++#include <pthread.h>
++#include <spa/debug/types.h>
++#include <spa/param/video/format-utils.h>
++#include <spa/param/video/raw.h>
++#include <spa/param/video/type-info.h>
++#include <stdatomic.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <systemd/sd-bus-protocol.h>
++#include <systemd/sd-bus.h>
++#include <unistd.h>
++#include <xf86drm.h>
++#include <xf86drmMode.h>
++
++#include "avfilter.h"
++#include "filters.h"
++#include "formats.h"
++#include "video.h"
++
++#include "libavformat/avformat.h"
++#include "libavutil/avassert.h"
++#include "libavutil/avstring.h"
++#include "libavutil/hwcontext.h"
++#include "libavutil/hwcontext_drm.h"
++#include "libavutil/mem.h"
++#include "libavutil/opt.h"
++#include "libavutil/time.h"
++
++#ifndef __USE_XOPEN2K8
++#define F_DUPFD_CLOEXEC \
++    1030 /* Duplicate file descriptor with close-on-exit set.  */
++#endif
++
++/** Maximum number of modifiers collected from a single DRM plane format */
++#define MAX_DRM_MODIFIERS 64
++
++/**
++ * DRM format+modifier pairs discovered by scanning a device's planes.
++ * Only formats that overlap with pipewiregrab_formats are retained.
++ */
++typedef struct DRMFormatModifiers {
++    uint32_t drm_format; /**< DRM_FORMAT_* fourcc */
++    uint64_t modifiers[MAX_DRM_MODIFIERS];
++    int n_modifiers;
++} DRMFormatModifiers;
++
++#define MAX_DRM_FORMATS 32
++
++/**
++ * Result of scanning a DRM device node for plane capabilities.
++ */
++typedef struct DRMDeviceInfo {
++    char device_path[256];
++    DRMFormatModifiers formats[MAX_DRM_FORMATS];
++    int n_formats;
++} DRMDeviceInfo;
++
++#define DESTINATION "org.freedesktop.portal.Desktop"
++#define SENDER DESTINATION
++#define OBJECT_PATH "/org/freedesktop/portal/desktop"
++#define INTERFACE "org.freedesktop.portal.ScreenCast"
++#define REQUEST_PATH "/org/freedesktop/portal/desktop/request/%s/%s"
++
++#define BYTES_PER_PIXEL 4 /* currently all formats assume 4 bytes per pixel */
++#define MAX_SPA_PARAM 4   /* max number of params for spa pod */
++
++/**
++ * PipeWire capture types
++ */
++typedef enum {
++    DESKTOP_CAPTURE = 1,
++    WINDOW_CAPTURE = 2,
++} pw_capture_type;
++
++/**
++ * XDG Desktop Portal supported cursor modes
++ */
++enum PortalCursorMode {
++    PORTAL_CURSOR_MODE_HIDDEN = 1 << 0,
++    PORTAL_CURSOR_MODE_EMBEDDED = 1 << 1,
++};
++
++/**
++ * PipeWire grab context
++ */
++typedef struct PipewireGrabContext {
++    const AVClass *class;
++
++    sd_bus *connection;
++    atomic_int dbus_event_loop_running;
++    char *sender_name;
++    char *session_handle;
++
++    uint64_t pipewire_node;
++    int pipewire_fd;
++
++    pthread_cond_t pipewire_initialization_cond_var;
++    pthread_mutex_t pipewire_initialization_mutex;
++    atomic_int pipewire_initialization_over;
++    int pw_init_called;
++    struct pw_thread_loop *thread_loop;
++    struct pw_context *context;
++    struct pw_core *core;
++    struct spa_hook core_listener;
++    struct pw_stream *stream;
++    struct spa_hook stream_listener;
++    struct spa_video_info format;
++
++    uint32_t available_cursor_modes;
++    pw_capture_type capture_type;
++    int draw_mouse;
++
++    uint32_t width, height;
++    size_t frame_size;
++    uint8_t Bpp;
++    enum AVPixelFormat av_pxl_format;
++
++    int64_t time_frame;
++    int64_t frame_duration;
++    AVRational framerate;
++    pthread_mutex_t current_frame_mutex;
++    AVFrame *current_frame;
++    AVBufferRef *hw_device_ref;
++    AVBufferRef *hw_frames_ref;
++    int enable_dmabuf;
++    const char *device_path;
++
++    /** DRM device capabilities discovered during init (formats + modifiers) */
++    DRMDeviceInfo drm_device_info;
++
++    int portal_error;
++    int pipewire_error;
++} PipewireGrabContext;
++
++/**
++ * Data for DBus signals callbacks
++ */
++struct DbusSignalData {
++    AVFilterContext *ctx;
++    sd_bus_slot *slot;
++};
++
++#define OFFSET(x) offsetof(PipewireGrabContext, x)
++#define FLAGS AV_OPT_FLAG_FILTERING_PARAM | AV_OPT_FLAG_VIDEO_PARAM
++
++/**
++ * Options for pipewiregrab filter
++ */
++static const AVOption pipewiregrab_options[] = {
++    {"framerate",
++     "set video frame rate",
++     OFFSET(framerate),
++     AV_OPT_TYPE_VIDEO_RATE,
++     {.str = "ntsc"},
++     0,
++     INT_MAX,
++     FLAGS},
++    {"draw_mouse",
++     "draw the mouse pointer",
++     OFFSET(draw_mouse),
++     AV_OPT_TYPE_BOOL,
++     {.i64 = 1},
++     0,
++     1,
++     FLAGS},
++    {"capture_type",
++     "set the capture type (1 for screen, 2 for window)",
++     OFFSET(capture_type),
++     AV_OPT_TYPE_INT,
++     {.i64 = 1},
++     1,
++     2,
++     FLAGS},
++    {"fd",
++     "set file descriptor to be used by PipeWire",
++     OFFSET(pipewire_fd),
++     AV_OPT_TYPE_INT,
++     {.i64 = 0},
++     0,
++     INT_MAX,
++     FLAGS},
++    {"node",
++     "set PipeWire node (required when using the 'fd' option)",
++     OFFSET(pipewire_node),
++     AV_OPT_TYPE_UINT64,
++     {.i64 = 0},
++     0,
++     0xffffffff,
++     FLAGS},
++    {"enable_dmabuf",
++     "enable DMA-BUF sharing",
++     OFFSET(enable_dmabuf),
++     AV_OPT_TYPE_BOOL,
++     {.i64 = 1},
++     0,
++     1,
++     FLAGS},
++    {"device",
++     "DRM device path (auto-detected by scanning available DRM nodes if not "
++     "specified)",
++     OFFSET(device_path),
++     AV_OPT_TYPE_STRING,
++     {.str = NULL},
++     0,
++     0,
++     FLAGS},
++    {NULL},
++};
++
++AVFILTER_DEFINE_CLASS(pipewiregrab);
++
++/**
++ * Helper function to allow portal_init_screencast to stop and return an error
++ * code if a DBus operation/callback fails.
++ *
++ * @param ctx
++ * @param error AVERROR code (negative)
++ * @param message error message
++ */
++static void portal_abort(AVFilterContext *ctx, int error, const char *message) {
++    PipewireGrabContext *pw_ctx = ctx->priv;
++
++    pw_ctx->portal_error = error;
++    av_log(ctx, AV_LOG_ERROR, "Aborting: %s\n", message);
++
++    atomic_store(&pw_ctx->dbus_event_loop_running, 0);
++}
++
++/**
++ * Callback to handle PipeWire core info events
++ *
++ * @param user_data pointer to AVFilterContext
++ * @param info pw_core_info
++ */
++static void on_core_info_callback(void *user_data,
++                                  const struct pw_core_info *info) {
++    AVFilterContext *ctx = user_data;
++    av_log(ctx, AV_LOG_DEBUG, "Server version: %s\n", info->version);
++    av_log(ctx, AV_LOG_INFO, "Library version: %s\n", pw_get_library_version());
++    av_log(ctx, AV_LOG_DEBUG, "Header version: %s\n", pw_get_headers_version());
++}
++
++/**
++ * Callback to handle PipeWire core done events
++ *
++ * @param user_data pointer to AVFilterContext
++ * @param id PipeWire object id of calling
++ * @param seq PipeWire object sequence
++ */
++static void on_core_done_callback(void *user_data, uint32_t id, int seq) {
++    AVFilterContext *ctx = user_data;
++    PipewireGrabContext *pw_ctx;
++
++    if (!ctx || !ctx->priv)
++        return;
++    pw_ctx = ctx->priv;
++
++    if (id == PW_ID_CORE)
++        pw_thread_loop_signal(pw_ctx->thread_loop, false);
++}
++
++/**
++ * Callback to handle Pipewire core error events
++ *
++ * @param user_data pointer to AVFilterContext
++ * @param id id of PipeWire proxy object where the error occured
++ * @param seq PipeWire sequence number which produced the error
++ * @param res error number
++ * @param message error message
++ */
++static void on_core_error_callback(void *user_data, uint32_t id, int seq,
++                                   int res, const char *message) {
++    AVFilterContext *ctx = user_data;
++    PipewireGrabContext *pw_ctx;
++
++    if (!ctx)
++        return;
++
++    av_log(ctx, AV_LOG_ERROR,
++           "PipeWire core error: %s (id=%u, seq=%d, res=%d: %s)\n", message, id,
++           seq, res, strerror(-res));
++
++    pw_ctx = ctx->priv;
++    if (!pw_ctx)
++        return;
++
++    pw_thread_loop_signal(pw_ctx->thread_loop, false);
++    pw_ctx->pipewire_error = res;
++    atomic_store(&pw_ctx->pipewire_initialization_over, 1);
++    pthread_cond_signal(&pw_ctx->pipewire_initialization_cond_var);
++}
++
++/**
++ * PipeWire core events callbacks
++ */
++static const struct pw_core_events core_events = {
++    PW_VERSION_CORE_EVENTS,
++    .info = on_core_info_callback,
++    .done = on_core_done_callback,
++    .error = on_core_error_callback,
++};
++
++/**
++ * Helper function: convert spa video format to AVPixelFormat
++ *
++ * @param video_format spa video format to convert
++ * @return the corresponding AVPixelFormat
++ */
++static enum AVPixelFormat
++spa_video_format_to_av_pixel_format(enum spa_video_format video_format) {
++    switch (video_format) {
++    case SPA_VIDEO_FORMAT_RGBA:
++    case SPA_VIDEO_FORMAT_RGBx:
++        return AV_PIX_FMT_RGBA;
++
++    case SPA_VIDEO_FORMAT_BGRA:
++    case SPA_VIDEO_FORMAT_BGRx:
++        return AV_PIX_FMT_BGRA;
++
++    default:
++        return AV_PIX_FMT_NONE;
++    }
++}
++
++/**
++ * Helper function: convert spa video format to DRM format
++ *
++ * @param video_format spa video format to convert
++ * @return the corresponding DRM format
++ */
++static uint32_t
++spa_video_format_to_drm_format(enum spa_video_format video_format) {
++    switch (video_format) {
++    case SPA_VIDEO_FORMAT_RGBA:
++        return DRM_FORMAT_ABGR8888;
++    case SPA_VIDEO_FORMAT_RGBx:
++        return DRM_FORMAT_XBGR8888;
++    case SPA_VIDEO_FORMAT_BGRA:
++        return DRM_FORMAT_ARGB8888;
++    case SPA_VIDEO_FORMAT_BGRx:
++        return DRM_FORMAT_XRGB8888;
++    default:
++        return DRM_FORMAT_INVALID;
++    }
++}
++
++/**
++ * Supported video formats
++ */
++static const uint32_t pipewiregrab_formats[] = {
++    SPA_VIDEO_FORMAT_RGBA,
++    SPA_VIDEO_FORMAT_RGBx,
++    SPA_VIDEO_FORMAT_BGRx,
++    SPA_VIDEO_FORMAT_BGRA,
++};
++
++/**
++ * Fallback modifiers for DRM formats
++ */
++static const uint64_t pipewiregrab_fallback_modifiers[] = {
++    DRM_FORMAT_MOD_LINEAR,
++    DRM_FORMAT_MOD_INVALID,
++};
++
++/**
++ * Return the DRM fourcc that corresponds to a SPA video format, or 0 if none.
++ */
++static uint32_t spa_format_to_drm_fourcc(uint32_t spa_fmt) {
++    switch (spa_fmt) {
++    case SPA_VIDEO_FORMAT_RGBA:
++        return DRM_FORMAT_ABGR8888;
++    case SPA_VIDEO_FORMAT_RGBx:
++        return DRM_FORMAT_XBGR8888;
++    case SPA_VIDEO_FORMAT_BGRA:
++        return DRM_FORMAT_ARGB8888;
++    case SPA_VIDEO_FORMAT_BGRx:
++        return DRM_FORMAT_XRGB8888;
++    default:
++        return 0;
++    }
++}
++
++/**
++ * Read the IN_FORMATS property blob for @p plane_id and extract the
++ * modifiers supported for @p drm_fourcc.
++ *
++ * Parses the kernel-defined struct drm_format_modifier_blob (from
++ * <drm_mode.h>) with bounds checks.  No libdrm version dependency —
++ * IN_FORMATS is a standard KMS plane property available on all drivers
++ * that support atomic modesetting.
++ *
++ * @return number of modifiers written into @p out_mods (≤ @p max_mods),
++ *         or -1 on error / property absent.
++ */
++static int drm_get_plane_modifiers(int fd, uint32_t plane_id,
++                                   uint32_t drm_fourcc, uint64_t *out_mods,
++                                   int max_mods) {
++    drmModeObjectProperties *oprops =
++        drmModeObjectGetProperties(fd, plane_id, DRM_MODE_OBJECT_PLANE);
++    if (!oprops)
++        return -1;
++
++    uint64_t blob_id = 0;
++    for (uint32_t i = 0; i < oprops->count_props; i++) {
++        drmModePropertyPtr prop = drmModeGetProperty(fd, oprops->props[i]);
++        if (prop) {
++            if (strcmp(prop->name, "IN_FORMATS") == 0)
++                blob_id = oprops->prop_values[i];
++            drmModeFreeProperty(prop);
++        }
++        if (blob_id)
++            break;
++    }
++    drmModeFreeObjectProperties(oprops);
++
++    if (!blob_id)
++        return -1;
++
++    drmModePropertyBlobPtr blob = drmModeGetPropertyBlob(fd, (uint32_t)blob_id);
++    if (!blob || !blob->data ||
++        blob->length < sizeof(struct drm_format_modifier_blob))
++        goto err_free_blob;
++
++    {
++        // Use the kernel-defined struct for forward-compatible parsing
++        const struct drm_format_modifier_blob *header =
++            (const struct drm_format_modifier_blob *)blob->data;
++
++        if (header->version != FORMAT_BLOB_CURRENT)
++            goto err_free_blob;
++
++        // Sanity-check offsets are within the blob
++        if (header->formats_offset + header->count_formats * sizeof(uint32_t) >
++                blob->length ||
++            header->modifiers_offset +
++                    header->count_modifiers * sizeof(struct drm_format_modifier) >
++                blob->length)
++            goto err_free_blob;
++
++        const uint32_t *fmts = (const uint32_t *)((const uint8_t *)blob->data +
++                                                  header->formats_offset);
++        const struct drm_format_modifier *mods =
++            (const struct drm_format_modifier *)((const uint8_t *)blob->data +
++                                                 header->modifiers_offset);
++
++        // Find the index of our fourcc in the format list
++        int fmt_idx = -1;
++        for (uint32_t i = 0; i < header->count_formats; i++) {
++            if (fmts[i] == drm_fourcc) {
++                fmt_idx = (int)i;
++                break;
++            }
++        }
++
++        int n = 0;
++        if (fmt_idx >= 0) {
++            for (uint32_t i = 0; i < header->count_modifiers && n < max_mods; i++) {
++                int bit = fmt_idx - (int)mods[i].offset;
++                if (bit >= 0 && bit < 64 && (mods[i].formats & (1ULL << bit)))
++                    out_mods[n++] = mods[i].modifier;
++            }
++        }
++
++        drmModeFreePropertyBlob(blob);
++        return n;
++    }
++
++err_free_blob:
++    drmModeFreePropertyBlob(blob);
++    return -1;
++}
++
++/**
++ * Scan a single DRM device node and populate @p info.
++ *
++ * Iterates over all planes and reads each plane's IN_FORMATS property blob
++ * to collect supported DRM format+modifier pairs.  Only formats that overlap
++ * with pipewiregrab_formats (the SPA formats we negotiate) are kept.
++ *
++ * Falls back to DRM_FORMAT_MOD_LINEAR + DRM_FORMAT_MOD_INVALID for any
++ * format whose plane has no IN_FORMATS blob (older drivers).
++ *
++ * @return 0 on success, negative AVERROR on failure.
++ */
++static int drm_scan_device(AVFilterContext *ctx, const char *node,
++                           DRMDeviceInfo *info) {
++    int fd = open(node, O_RDWR);
++    if (fd < 0) {
++        av_log(ctx, AV_LOG_DEBUG, "DRM scan: cannot open %s: %s\n", node,
++               strerror(errno));
++        return AVERROR(errno);
++    }
++    fcntl(fd, F_SETFD, FD_CLOEXEC);
++
++    /*
++     * Enable universal-planes so primary and cursor planes are visible,
++     * and atomic so IN_FORMATS blobs are populated — mirrors kmsgrab.c.
++     */
++    if (drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) < 0)
++        av_log(ctx, AV_LOG_WARNING,
++               "DRM scan: failed to set universal planes cap on %s\n", node);
++    drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1);
++
++    drmModePlaneRes *plane_res = drmModeGetPlaneResources(fd);
++    if (!plane_res) {
++        av_log(ctx, AV_LOG_DEBUG, "DRM scan: no plane resources on %s\n", node);
++        close(fd);
++        return AVERROR(ENODEV);
++    }
++
++    av_strlcpy(info->device_path, node, sizeof(info->device_path));
++    info->n_formats = 0;
++
++    /*
++     * Iterate over all planes so the union of format+modifier capabilities
++     * is captured.  Modifiers are read exclusively from each plane's
++     * IN_FORMATS property blob — no drmModeGetFB2 or version-gated API needed.
++     */
++    for (uint32_t pi = 0; pi < plane_res->count_planes; pi++) {
++        uint32_t plane_id = plane_res->planes[pi];
++        drmModePlane *plane = drmModeGetPlane(fd, plane_id);
++        if (!plane) {
++            av_log(ctx, AV_LOG_VERBOSE,
++                   "DRM scan: failed to get plane %" PRIu32 " on %s: %s\n", plane_id,
++                   node, strerror(errno));
++            continue;
++        }
++
++        av_log(ctx, AV_LOG_DEBUG,
++               "DRM scan: plane %" PRIu32 " CRTC %" PRIu32 " FB %" PRIu32 "\n",
++               plane->plane_id, plane->crtc_id, plane->fb_id);
++
++        /* Collect format+modifier entries from this plane's format list */
++        for (uint32_t fi = 0; fi < plane->count_formats; fi++) {
++            uint32_t drm_fmt = plane->formats[fi];
++
++            /* Only track formats we can negotiate via SPA */
++            int spa_match = 0;
++            for (int si = 0; si < FF_ARRAY_ELEMS(pipewiregrab_formats); si++) {
++                if (spa_format_to_drm_fourcc(pipewiregrab_formats[si]) == drm_fmt) {
++                    spa_match = 1;
++                    break;
++                }
++            }
++            if (!spa_match)
++                continue;
++
++            /* Find or create an entry for this fourcc */
++            DRMFormatModifiers *entry = NULL;
++            for (int ei = 0; ei < info->n_formats; ei++) {
++                if (info->formats[ei].drm_format == drm_fmt) {
++                    entry = &info->formats[ei];
++                    break;
++                }
++            }
++            if (!entry && info->n_formats < MAX_DRM_FORMATS) {
++                entry = &info->formats[info->n_formats++];
++                entry->drm_format = drm_fmt;
++                entry->n_modifiers = 0;
++            }
++            if (!entry)
++                continue;
++
++            /* Collect modifiers from this plane's IN_FORMATS blob */
++            uint64_t tmp_mods[MAX_DRM_MODIFIERS];
++            int nm = drm_get_plane_modifiers(fd, plane_id, drm_fmt, tmp_mods,
++                                             MAX_DRM_MODIFIERS);
++            if (nm > 0) {
++                /* Merge, deduplicating */
++                for (int mi = 0; mi < nm; mi++) {
++                    int dup = 0;
++                    for (int ei = 0; ei < entry->n_modifiers; ei++) {
++                        if (entry->modifiers[ei] == tmp_mods[mi]) {
++                            dup = 1;
++                            break;
++                        }
++                    }
++                    if (!dup && entry->n_modifiers < MAX_DRM_MODIFIERS)
++                        entry->modifiers[entry->n_modifiers++] = tmp_mods[mi];
++                }
++            } else if (entry->n_modifiers == 0) {
++                // IN_FORMATS not available — fall back to LINEAR + INVALID.
++                entry->modifiers[0] = DRM_FORMAT_MOD_LINEAR;
++                entry->modifiers[1] = DRM_FORMAT_MOD_INVALID;
++                entry->n_modifiers = 2;
++            }
++        }
++
++        drmModeFreePlane(plane);
++    }
++
++    drmModeFreePlaneResources(plane_res);
++    close(fd);
++
++    if (info->n_formats == 0) {
++        av_log(ctx, AV_LOG_DEBUG, "DRM scan: no relevant formats on %s\n", node);
++        return AVERROR(ENODEV);
++    }
++
++    av_log(ctx, AV_LOG_INFO, "DRM scan: %s — found %d relevant format(s)\n", node,
++           info->n_formats);
++    for (int i = 0; i < info->n_formats; i++) {
++        /* Build a printable fourcc string safely (no endian assumption) */
++        char fcc[5] = {0};
++        uint32_t f = info->formats[i].drm_format;
++        fcc[0] = (char)((f >> 0) & 0xFF);
++        fcc[1] = (char)((f >> 8) & 0xFF);
++        fcc[2] = (char)((f >> 16) & 0xFF);
++        fcc[3] = (char)((f >> 24) & 0xFF);
++        for (int j = 0; j < info->formats[i].n_modifiers; j++)
++            av_log(ctx, AV_LOG_DEBUG,
++                   "  format %.4s modifier[%d] = 0x%016" PRIx64 "\n", fcc, j,
++                   info->formats[i].modifiers[j]);
++    }
++    return 0;
++}
++
++/**
++ * Auto-detect the best DRM device by scanning all available nodes.
++ *
++ * picks the first node that exposes at least one format supported
++ * by pipewiregrab.
++ *
++ * On success, fills @p info and returns 0.
++ * Returns a negative AVERROR if no suitable device is found.
++ */
++static int drm_autodetect_device(AVFilterContext *ctx, DRMDeviceInfo *info) {
++    drmDevicePtr devices[DRM_MAX_MINOR];
++    int max_devices = drmGetDevices2(0, devices, FF_ARRAY_ELEMS(devices));
++    if (max_devices <= 0) {
++        av_log(ctx, AV_LOG_ERROR,
++               "DRM autodetect: drmGetDevices2 failed (err=%d)\n", max_devices);
++        return AVERROR(ENODEV);
++    }
++
++    av_log(ctx, AV_LOG_INFO, "DRM autodetect: scanning %d device(s)\n",
++           max_devices);
++
++    int ret = AVERROR(ENODEV);
++    for (int i = 0; i < max_devices; i++) {
++        drmDevicePtr dev = devices[i];
++        const char *node = NULL;
++
++        if (dev->available_nodes & (1 << DRM_NODE_PRIMARY)) {
++            node = dev->nodes[DRM_NODE_PRIMARY];
++            av_log(ctx, AV_LOG_DEBUG, "DRM autodetect: trying primary node %s\n",
++                   node);
++        } else {
++            continue;
++        }
++
++        DRMDeviceInfo candidate = {0};
++        if (drm_scan_device(ctx, node, &candidate) == 0) {
++            *info = candidate;
++            ret = 0;
++            break;
++        }
++    }
++
++    drmFreeDevices(devices, max_devices);
++
++    if (ret < 0)
++        av_log(ctx, AV_LOG_WARNING,
++               "DRM autodetect: no suitable DRM device found\n");
++    else
++        av_log(ctx, AV_LOG_INFO, "DRM autodetect: selected device %s\n",
++               info->device_path);
++    return ret;
++}
++
++/**
++ * Initialise DRM device info: if device_path is provided by the user,
++ * scan only that node; otherwise auto-detect.
++ */
++static void drm_init_device_info(AVFilterContext *ctx) {
++    PipewireGrabContext *pw_ctx = ctx->priv;
++    DRMDeviceInfo *info = &pw_ctx->drm_device_info;
++    int ret;
++
++    // If device_path is provided by the user, scan only that node
++    if (pw_ctx->device_path && pw_ctx->device_path[0]) {
++        av_log(ctx, AV_LOG_INFO,
++               "DRM: using user-specified device %s, scanning capabilities\n",
++               pw_ctx->device_path);
++
++        // Scan the user-specified device
++        ret = drm_scan_device(ctx, pw_ctx->device_path, info);
++        if (ret < 0)
++            av_log(ctx, AV_LOG_WARNING,
++                   "DRM: scan of %s failed, will use fallback modifiers\n",
++                   pw_ctx->device_path);
++    } else {
++        av_log(ctx, AV_LOG_INFO,
++               "DRM: Auto scanning for suitable device\n");
++        ret = drm_autodetect_device(ctx, info);
++        if (ret == 0 && !pw_ctx->device_path)
++            pw_ctx->device_path = av_strdup(info->device_path);
++    }
++}
++
++/**
++ * Return the modifier list for a given SPA format fourcc from the scanned
++ * DRM device info.  Falls back to the compile-time defaults when the
++ * format was not found during scanning.
++ *
++ * @param pw_ctx       filter context private data
++ * @param spa_fmt      one of pipewiregrab_formats[]
++ * @param out_mods     pointer updated to point at the modifier array
++ * @param out_n_mods   updated with the number of modifiers
++ */
++static void drm_get_modifiers_for_format(PipewireGrabContext *pw_ctx,
++                                         uint32_t spa_fmt,
++                                         const uint64_t **out_mods,
++                                         int *out_n_mods) {
++    uint32_t drm_fmt = spa_format_to_drm_fourcc(spa_fmt);
++    DRMDeviceInfo *info = &pw_ctx->drm_device_info;
++
++    if (drm_fmt && info->n_formats > 0) {
++        for (int i = 0; i < info->n_formats; i++) {
++            if (info->formats[i].drm_format == drm_fmt &&
++                info->formats[i].n_modifiers > 0) {
++                *out_mods = info->formats[i].modifiers;
++                *out_n_mods = info->formats[i].n_modifiers;
++                return;
++            }
++        }
++    }
++
++    /* Fallback */
++    *out_mods = pipewiregrab_fallback_modifiers;
++    *out_n_mods = FF_ARRAY_ELEMS(pipewiregrab_fallback_modifiers);
++}
++
++static int init_hw_device_context(AVFilterContext *ctx);
++static int init_hw_frames_context(AVFilterContext *ctx);
++
++/**
++ * PipeWire callback of parameters changed events
++ *
++ * @param user_data pointer to AVFilterContext
++ * @param id type of changed param
++ * @param param pointer to changed param structure
++ */
++static void on_stream_param_changed_callback(void *user_data, uint32_t id,
++                                             const struct spa_pod *param) {
++    struct spa_pod_builder pod_builder;
++    const struct spa_pod *params[MAX_SPA_PARAM];
++    uint32_t n_params = 0;
++    uint32_t buffer_types;
++    uint8_t params_buffer[4096];
++    int result;
++    PipewireGrabContext *pw_ctx;
++    AVFilterContext *ctx = user_data;
++
++    if (!ctx || !ctx->priv || !param)
++        return;
++
++    if (id != SPA_PARAM_Format) {
++        av_log(ctx, AV_LOG_WARNING, "Ignoring non-Format param change\n");
++        return;
++    }
++
++    pw_ctx = ctx->priv;
++
++    result = spa_format_parse(param, &pw_ctx->format.media_type,
++                              &pw_ctx->format.media_subtype);
++    if (result < 0) {
++        av_log(ctx, AV_LOG_ERROR, "Unable to parse media type\n");
++        pw_ctx->pipewire_error = AVERROR(EINVAL);
++        goto end;
++    }
++
++    if (pw_ctx->format.media_type != SPA_MEDIA_TYPE_video ||
++        pw_ctx->format.media_subtype != SPA_MEDIA_SUBTYPE_raw) {
++        av_log(ctx, AV_LOG_ERROR, "Unexpected media type\n");
++        pw_ctx->pipewire_error = AVERROR(EINVAL);
++        goto end;
++    }
++
++    spa_format_video_raw_parse(param, &pw_ctx->format.info.raw);
++
++    av_log(ctx, AV_LOG_INFO, "Negotiated format:\n");
++
++    av_log(ctx, AV_LOG_INFO, "Format: %d (%s)\n", pw_ctx->format.info.raw.format,
++           spa_debug_type_find_name(spa_type_video_format,
++                                    pw_ctx->format.info.raw.format));
++    av_log(ctx, AV_LOG_INFO, "Size: %dx%d\n", pw_ctx->format.info.raw.size.width,
++           pw_ctx->format.info.raw.size.height);
++    av_log(ctx, AV_LOG_INFO, "Framerate: %d/%d\n",
++           pw_ctx->format.info.raw.framerate.num,
++           pw_ctx->format.info.raw.framerate.denom);
++
++    pw_ctx->width = pw_ctx->format.info.raw.size.width;
++    pw_ctx->height = pw_ctx->format.info.raw.size.height;
++    pw_ctx->Bpp = BYTES_PER_PIXEL;
++    pw_ctx->frame_size = pw_ctx->width * pw_ctx->height * pw_ctx->Bpp;
++    if (pw_ctx->frame_size + AV_INPUT_BUFFER_PADDING_SIZE > INT_MAX) {
++        av_log(ctx, AV_LOG_ERROR, "Captured area is too large\n");
++        pw_ctx->pipewire_error = AVERROR(EINVAL);
++        goto end;
++    }
++
++    pw_ctx->av_pxl_format =
++        spa_video_format_to_av_pixel_format(pw_ctx->format.info.raw.format);
++    if (pw_ctx->av_pxl_format == AV_PIX_FMT_NONE) {
++        av_log(ctx, AV_LOG_ERROR, "Unsupported buffer format: %d\n",
++               pw_ctx->format.info.raw.format);
++        pw_ctx->pipewire_error = AVERROR(EINVAL);
++        goto end;
++    }
++
++    /* Video crop */
++    pod_builder = SPA_POD_BUILDER_INIT(params_buffer, sizeof(params_buffer));
++    params[n_params++] = spa_pod_builder_add_object(
++        &pod_builder, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
++        SPA_PARAM_META_type, SPA_POD_Id(SPA_META_VideoCrop), SPA_PARAM_META_size,
++        SPA_POD_Int(sizeof(struct spa_meta_region)));
++
++    /* Buffer options */
++    buffer_types = (1 << SPA_DATA_MemPtr) | (1 << SPA_DATA_MemFd);
++    if (spa_pod_find_prop(param, NULL, SPA_FORMAT_VIDEO_modifier)) {
++        if (!pw_ctx->hw_device_ref) {
++            av_log(ctx, AV_LOG_WARNING,
++                   "DMA-BUF modifier negotiated but DRM hw device is unavailable; "
++                   "requesting shared memory buffers\n");
++            goto update_params;
++        }
++
++        /* Validate the negotiated modifier against what was advertised from the
++         * scanned DRM device so mismatches are caught early. */
++        uint64_t neg_mod = pw_ctx->format.info.raw.modifier;
++        uint32_t spa_fmt = pw_ctx->format.info.raw.format;
++        const uint64_t *adv_mods;
++        int n_adv_mods;
++        drm_get_modifiers_for_format(pw_ctx, spa_fmt, &adv_mods, &n_adv_mods);
++        int mod_found = 0;
++        for (int mi = 0; mi < n_adv_mods; mi++) {
++            if (adv_mods[mi] == neg_mod || adv_mods[mi] == DRM_FORMAT_MOD_INVALID) {
++                av_log(ctx, AV_LOG_INFO,
++                       "DRM: modifier %d: 0x%016" PRIx64
++                       " matches negotiated modifier\n",
++                       mi, adv_mods[mi]);
++                mod_found = 1;
++                break;
++            }
++        }
++        if (!mod_found)
++            av_log(ctx, AV_LOG_WARNING,
++                   "Negotiated modifier 0x%016" PRIx64 " was not in the list "
++                   "advertised by the DRM device — frames may fail to import\n",
++                   neg_mod);
++        else
++            av_log(ctx, AV_LOG_INFO,
++                   "Negotiated modifier 0x%016" PRIx64 " confirmed in DRM "
++                   "device capabilities\n",
++                   neg_mod);
++
++        if (init_hw_frames_context(ctx) < 0) {
++            av_log(ctx, AV_LOG_WARNING,
++                   "Could not initialise DRM hw frames context during param "
++                   "negotiation; requesting shared memory buffers\n");
++            av_buffer_unref(&pw_ctx->hw_frames_ref);
++        } else {
++            buffer_types |= 1 << SPA_DATA_DmaBuf;
++            av_log(ctx, AV_LOG_INFO,
++                   "DMA-BUF modifier negotiated, hardware path enabled\n");
++        }
++    }
++
++update_params:
++    params[n_params++] = spa_pod_builder_add_object(
++        &pod_builder, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
++        SPA_PARAM_BUFFERS_dataType, SPA_POD_Int(buffer_types));
++
++    /* Meta header */
++    params[n_params++] = spa_pod_builder_add_object(
++        &pod_builder, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
++        SPA_PARAM_META_type, SPA_POD_Id(SPA_META_Header), SPA_PARAM_META_size,
++        SPA_POD_Int(sizeof(struct spa_meta_header)));
++
++    pw_stream_update_params(pw_ctx->stream, params, n_params);
++
++end:
++    // Signal pipewiregrab_init that PipeWire initialization is over (either
++    // because it was completed successfully or because there was an error, in
++    // which case pw_ctx->pipewire_error will have been set to a nonzero value).
++    atomic_store(&pw_ctx->pipewire_initialization_over, 1);
++    pthread_cond_signal(&pw_ctx->pipewire_initialization_cond_var);
++}
++
++/**
++ * PipeWire callback of state changed events
++ *
++ * @param user_data pointer to AVFilterContext
++ * @param old old PipeWire stream state
++ * @param state current PipeWire stream state
++ * @param error received error information
++ */
++static void on_stream_state_changed_callback(void *user_data,
++                                             enum pw_stream_state old,
++                                             enum pw_stream_state state,
++                                             const char *error) {
++    AVFilterContext *ctx = user_data;
++    if (!ctx)
++        return;
++
++    av_log(ctx, AV_LOG_INFO, "stream state: \"%s\"\n",
++           pw_stream_state_as_string(state));
++}
++
++/**
++ * Find most recent buffer received in a PipeWire stream
++ *
++ * @param stream stream to get buffer from
++ * @return most recent buffer in the stream
++ */
++static struct pw_buffer *
++find_most_recent_buffer_and_recycle_olders(struct pw_stream *stream) {
++    struct pw_buffer *pw_buf = NULL;
++    while (1) {
++        struct pw_buffer *aux = pw_stream_dequeue_buffer(stream);
++        if (!aux)
++            break;
++        if (pw_buf)
++            pw_stream_queue_buffer(stream, pw_buf);
++        pw_buf = aux;
++    }
++    return pw_buf;
++}
++
++static void free_frame_desc(void *opaque, uint8_t *data) {
++    AVDRMFrameDescriptor *frame_desc = (AVDRMFrameDescriptor *)data;
++
++    for (int i = 0; i < frame_desc->nb_objects; i++)
++        if (frame_desc->objects[i].fd >= 0)
++            close(frame_desc->objects[i].fd);
++    av_free(frame_desc);
++}
++
++/**
++ * Initialise the hw_device_ref / hw_frames_ref for DMA-BUF import.
++ * Called eagerly from on_stream_param_changed_callback once format
++ * negotiation provides width, height, pixel format, and device path.
++ */
++static int init_hw_device_context(AVFilterContext *ctx) {
++    PipewireGrabContext *pw_ctx = ctx->priv;
++    const char *device;
++    int err;
++
++    if (pw_ctx->hw_device_ref)
++        return 0;
++
++    device = pw_ctx->device_path;
++    if (!device || !device[0])
++        device = pw_ctx->drm_device_info.device_path;
++    if (!device || !device[0]) {
++        av_log(ctx, AV_LOG_WARNING,
++               "No DRM device available for DMA-BUF import\n");
++        return AVERROR(ENODEV);
++    }
++
++    av_log(ctx, AV_LOG_INFO, "Using DRM device: %s\n", device);
++
++    err = av_hwdevice_ctx_create(&pw_ctx->hw_device_ref, AV_HWDEVICE_TYPE_DRM,
++                                 device, NULL, 0);
++    if (err < 0) {
++        av_log(ctx, AV_LOG_WARNING,
++               "Failed to create DRM hw device context for %s: %s\n", device,
++               av_err2str(err));
++        return err;
++    }
++
++    return 0;
++}
++
++static int init_hw_frames_context(AVFilterContext *ctx) {
++    PipewireGrabContext *pw_ctx = ctx->priv;
++    AVHWFramesContext *frames_ctx;
++    int err;
++
++    if (!pw_ctx->hw_device_ref)
++        return AVERROR(EINVAL);
++
++    av_buffer_unref(&pw_ctx->hw_frames_ref);
++
++    pw_ctx->hw_frames_ref = av_hwframe_ctx_alloc(pw_ctx->hw_device_ref);
++    if (!pw_ctx->hw_frames_ref)
++        return AVERROR(ENOMEM);
++
++    frames_ctx = (AVHWFramesContext *)pw_ctx->hw_frames_ref->data;
++    frames_ctx->format = AV_PIX_FMT_DRM_PRIME;
++    frames_ctx->sw_format = pw_ctx->av_pxl_format;
++    frames_ctx->width = pw_ctx->width;
++    frames_ctx->height = pw_ctx->height;
++
++    err = av_hwframe_ctx_init(pw_ctx->hw_frames_ref);
++    if (err < 0) {
++        av_log(ctx, AV_LOG_WARNING,
++               "Failed to initialise DRM hw frames context: %s\n", av_err2str(err));
++        av_buffer_unref(&pw_ctx->hw_frames_ref);
++    }
++    return err;
++}
++
++static void process_dma_buffer(AVFilterContext *ctx,
++                               struct spa_buffer *spa_buf) {
++    AVFrame *frame = NULL;
++    AVDRMFrameDescriptor *frame_desc = NULL;
++    int ret;
++    int n_planes;
++    size_t size;
++    uint32_t offset, pitch;
++    PipewireGrabContext *pw_ctx = ctx->priv;
++
++    if (!pw_ctx->hw_frames_ref) {
++        av_log(ctx, AV_LOG_ERROR,
++               "DRM hw context not initialised; dropping DMA-BUF frame\n");
++        return;
++    }
++
++    n_planes = spa_buf->n_datas;
++    av_assert0(n_planes <= AV_DRM_MAX_PLANES);
++
++    // Create frame descriptor
++    frame_desc = av_mallocz(sizeof(*frame_desc));
++    if (!frame_desc) {
++        av_log(ctx, AV_LOG_ERROR, "Failed to allocate frame descriptor\n");
++        goto fail;
++    }
++    *frame_desc = (AVDRMFrameDescriptor){
++        .nb_objects = n_planes,
++        .nb_layers = 1,
++        .layers[0] =
++            {
++                .format = spa_video_format_to_drm_format(
++                    pw_ctx->format.info.raw.format),
++                .nb_planes = n_planes,
++            },
++    };
++    for (int i = 0; i < n_planes; i++)
++        frame_desc->objects[i].fd = -1;
++
++    for (int i = 0; i < n_planes; i++) {
++        int owned_fd;
++
++        offset = spa_buf->datas[i].chunk->offset;
++        pitch = spa_buf->datas[i].chunk->stride;
++        size = offset + pitch * pw_ctx->height;
++        owned_fd = fcntl(spa_buf->datas[i].fd, F_DUPFD_CLOEXEC, 0);
++        if (owned_fd < 0) {
++            av_log(ctx, AV_LOG_ERROR,
++                   "Failed to duplicate DMA-BUF fd %" PRId64 ": %s\n",
++                   spa_buf->datas[i].fd, av_err2str(AVERROR(errno)));
++            goto fail;
++        }
++
++        frame_desc->objects[i] = (AVDRMObjectDescriptor){
++            .fd = owned_fd,
++            .size = size,
++            .format_modifier = pw_ctx->format.info.raw.modifier,
++        };
++        frame_desc->layers[0].planes[i] = (AVDRMPlaneDescriptor){
++            .object_index = i,
++            .offset = offset,
++            .pitch = pitch,
++        };
++    }
++
++    // Create frame
++    frame = av_frame_alloc();
++    if (!frame) {
++        av_log(ctx, AV_LOG_ERROR, "Failed to allocate frame\n");
++        goto fail;
++    }
++    frame->hw_frames_ctx = av_buffer_ref(pw_ctx->hw_frames_ref);
++    if (!frame->hw_frames_ctx) {
++        av_log(ctx, AV_LOG_ERROR, "Failed to create buffer reference\n");
++        goto fail;
++    }
++    frame->buf[0] = av_buffer_create((uint8_t *)frame_desc, sizeof(*frame_desc),
++                                     free_frame_desc, NULL, 0);
++    if (!frame->buf[0]) {
++        av_log(ctx, AV_LOG_ERROR, "Failed to create buffer\n");
++        goto fail;
++    }
++    frame->data[0] = (uint8_t *)frame_desc;
++    frame->format = AV_PIX_FMT_DRM_PRIME;
++    frame->width = pw_ctx->width;
++    frame->height = pw_ctx->height;
++
++    // Update current_frame
++    pthread_mutex_lock(&pw_ctx->current_frame_mutex);
++    av_frame_unref(pw_ctx->current_frame);
++    ret = av_frame_ref(pw_ctx->current_frame, frame);
++    pthread_mutex_unlock(&pw_ctx->current_frame_mutex);
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "Failed to create frame reference\n");
++        av_frame_free(&frame);
++        return;
++    }
++    av_frame_free(&frame);
++    return;
++
++fail:
++    if (frame_desc)
++        free_frame_desc(NULL, (uint8_t *)frame_desc);
++    av_frame_free(&frame);
++}
++
++static void process_shm_buffer(AVFilterContext *ctx,
++                               struct spa_buffer *spa_buf) {
++    uint8_t *map = NULL;
++    uint8_t *src;
++    uint8_t *dst;
++    struct spa_meta_region *region;
++    int crop_left = 0, crop_right = 0, crop_top = 0, crop_bottom = 0;
++    int src_stride;
++    int dst_stride;
++    size_t row_size;
++    PipewireGrabContext *pw_ctx = ctx->priv;
++
++    // Get data
++    if (spa_buf->datas[0].type == SPA_DATA_MemFd) {
++        map = mmap(NULL, spa_buf->datas[0].maxsize + spa_buf->datas[0].mapoffset,
++                   PROT_READ, MAP_PRIVATE, spa_buf->datas[0].fd, 0);
++        if (map == MAP_FAILED) {
++            av_log(ctx, AV_LOG_ERROR, "mmap failed: %s\n", strerror(errno));
++            return;
++        }
++    } else if (spa_buf->datas[0].type == SPA_DATA_MemPtr) {
++        if (spa_buf->datas[0].data == NULL) {
++            av_log(ctx, AV_LOG_ERROR, "No data in buffer\n");
++            return;
++        }
++    } else {
++        av_log(ctx, AV_LOG_ERROR, "Buffer is not valid\n");
++        return;
++    }
++
++    src = spa_buf->datas[0].type == SPA_DATA_MemFd
++              ? SPA_PTROFF(map, spa_buf->datas[0].mapoffset, uint8_t)
++              : spa_buf->datas[0].data;
++    src = SPA_PTROFF(src, spa_buf->datas[0].chunk->offset, uint8_t);
++    src_stride = spa_buf->datas[0].chunk->stride;
++    row_size = pw_ctx->width * pw_ctx->Bpp;
++
++    region =
++        spa_buffer_find_meta_data(spa_buf, SPA_META_VideoCrop, sizeof(*region));
++    if (region && spa_meta_region_is_valid(region)) {
++        crop_left = region->region.position.x;
++        crop_top = region->region.position.y;
++        crop_right = pw_ctx->width - crop_left - region->region.size.width;
++        crop_bottom = pw_ctx->height - crop_top - region->region.size.height;
++    }
++
++    // Update current_frame with the new data
++    pthread_mutex_lock(&pw_ctx->current_frame_mutex);
++    dst = pw_ctx->current_frame->data[0];
++    dst_stride = pw_ctx->current_frame->linesize[0];
++    for (int y = 0; y < pw_ctx->height; y++)
++        memcpy(dst + y * dst_stride, src + y * src_stride, row_size);
++    pw_ctx->current_frame->crop_top = crop_top;
++    pw_ctx->current_frame->crop_bottom = crop_bottom;
++    pw_ctx->current_frame->crop_left = crop_left;
++    pw_ctx->current_frame->crop_right = crop_right;
++
++    pthread_mutex_unlock(&pw_ctx->current_frame_mutex);
++
++    // Cleanup
++    if (spa_buf->datas[0].type == SPA_DATA_MemFd)
++        munmap(map, spa_buf->datas[0].maxsize + spa_buf->datas[0].mapoffset);
++}
++
++/**
++ * This function is called by PipeWire when a buffer
++ * is ready to be dequeued and processed.
++ *
++ * @param user_data pointer to AVFilterContext
++ */
++static void on_stream_process_callback(void *user_data) {
++    struct spa_buffer *spa_buf;
++    struct pw_buffer *pw_buf = NULL;
++    struct spa_meta_header *header = NULL;
++
++    AVFilterContext *ctx = user_data;
++    PipewireGrabContext *pw_ctx;
++    if (!ctx || !ctx->priv)
++        return;
++    pw_ctx = ctx->priv;
++
++    // We need to wait for pw_ctx->current_frame to have been allocated before
++    // we can use it to get frames from the PipeWire thread to FFmpeg
++    pthread_mutex_lock(&pw_ctx->current_frame_mutex);
++    if (!pw_ctx->current_frame) {
++        pthread_mutex_unlock(&pw_ctx->current_frame_mutex);
++        return;
++    }
++    pthread_mutex_unlock(&pw_ctx->current_frame_mutex);
++
++    pw_buf = find_most_recent_buffer_and_recycle_olders(pw_ctx->stream);
++    if (!pw_buf) {
++        av_log(ctx, AV_LOG_ERROR, "Out of buffers\n");
++        return;
++    }
++
++    spa_buf = pw_buf->buffer;
++    header = spa_buffer_find_meta_data(spa_buf, SPA_META_Header, sizeof(*header));
++    if (header && (header->flags & SPA_META_HEADER_FLAG_CORRUPTED)) {
++        av_log(ctx, AV_LOG_ERROR, "Corrupted PipeWire buffer\n");
++        goto end;
++    }
++
++    if (spa_buf->datas[0].type == SPA_DATA_DmaBuf)
++        process_dma_buffer(ctx, spa_buf);
++    else
++        process_shm_buffer(ctx, spa_buf);
++
++end:
++    pw_stream_queue_buffer(pw_ctx->stream, pw_buf);
++}
++
++static const struct pw_stream_events stream_events = {
++    PW_VERSION_STREAM_EVENTS,
++    .state_changed = on_stream_state_changed_callback,
++    .param_changed = on_stream_param_changed_callback,
++    .process = on_stream_process_callback,
++};
++
++static int subscribe_to_signal(AVFilterContext *ctx, const char *sender_name,
++                               const char *request_token,
++                               sd_bus_message_handler_t callback) {
++    int ret;
++    char *request_path;
++    struct DbusSignalData *dbus_signal_data;
++    PipewireGrabContext *pw_ctx = ctx->priv;
++
++    dbus_signal_data =
++        (struct DbusSignalData *)av_mallocz(sizeof(struct DbusSignalData));
++    if (!dbus_signal_data)
++        return AVERROR(ENOMEM);
++
++    dbus_signal_data->ctx = ctx;
++    request_path = av_asprintf(REQUEST_PATH, sender_name, request_token);
++
++    ret = sd_bus_match_signal(pw_ctx->connection, &dbus_signal_data->slot, SENDER,
++                              request_path, "org.freedesktop.portal.Request",
++                              "Response", callback, dbus_signal_data);
++    av_free(request_path);
++    return (ret < 0) ? ret : 0;
++}
++
++static struct spa_pod *build_format(PipewireGrabContext *pw_ctx,
++                                    struct spa_pod_builder *builder,
++                                    uint32_t format, const uint64_t *modifiers,
++                                    int n_modifiers) {
++    struct spa_pod_frame format_frame;
++    struct spa_pod_frame modifier_frame;
++
++    spa_pod_builder_push_object(builder, &format_frame, SPA_TYPE_OBJECT_Format,
++                                SPA_PARAM_EnumFormat);
++    spa_pod_builder_add(builder, SPA_FORMAT_mediaType,
++                        SPA_POD_Id(SPA_MEDIA_TYPE_video), 0);
++    spa_pod_builder_add(builder, SPA_FORMAT_mediaSubtype,
++                        SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), 0);
++    spa_pod_builder_add(builder, SPA_FORMAT_VIDEO_format, SPA_POD_Id(format), 0);
++    spa_pod_builder_add(builder, SPA_FORMAT_VIDEO_size,
++                        SPA_POD_CHOICE_RANGE_Rectangle(
++                            &SPA_RECTANGLE(320, 240), &SPA_RECTANGLE(1, 1),
++                            &SPA_RECTANGLE(4096, 4096)),
++                        0);
++    spa_pod_builder_add(
++        builder, SPA_FORMAT_VIDEO_framerate,
++        SPA_POD_CHOICE_RANGE_Fraction(
++            &SPA_FRACTION(pw_ctx->framerate.num, pw_ctx->framerate.den),
++            &SPA_FRACTION(0, 1), &SPA_FRACTION(144, 1)),
++        0);
++    if (n_modifiers > 0) {
++        spa_pod_builder_prop(builder, SPA_FORMAT_VIDEO_modifier,
++                             SPA_POD_PROP_FLAG_MANDATORY |
++                                 SPA_POD_PROP_FLAG_DONT_FIXATE);
++        spa_pod_builder_push_choice(builder, &modifier_frame, SPA_CHOICE_Enum, 0);
++
++        // A choice POD consists of a "default" value followed by the list of
++        // all possible values (https://docs.pipewire.org/page_spa_pod.html)
++        // This is why we need to add one of the modifiers twice.
++        spa_pod_builder_long(builder, modifiers[0]);
++        for (int i = 0; i < n_modifiers; i++)
++            spa_pod_builder_long(builder, modifiers[i]);
++
++        spa_pod_builder_pop(builder, &modifier_frame);
++    }
++    return spa_pod_builder_pop(builder, &format_frame);
++}
++
++static int play_pipewire_stream(AVFilterContext *ctx) {
++    int ret;
++    uint8_t buffer[4096];
++    struct spa_pod_builder pod_builder;
++    const struct spa_pod **params;
++    uint32_t n_params;
++
++    PipewireGrabContext *pw_ctx = ctx->priv;
++
++    pw_init(NULL, NULL);
++    pw_ctx->pw_init_called = 1;
++
++    pw_ctx->thread_loop = pw_thread_loop_new("thread loop", NULL);
++    if (!pw_ctx->thread_loop) {
++        av_log(ctx, AV_LOG_ERROR, "pw_thread_loop_new failed\n");
++        return AVERROR(ENOMEM);
++    }
++
++    pw_ctx->context =
++        pw_context_new(pw_thread_loop_get_loop(pw_ctx->thread_loop), NULL, 0);
++    if (!pw_ctx->context) {
++        av_log(ctx, AV_LOG_ERROR, "pw_context_new failed\n");
++        ret = AVERROR(ENOMEM);
++        goto fail;
++    }
++
++    if (pw_thread_loop_start(pw_ctx->thread_loop) < 0) {
++        av_log(ctx, AV_LOG_ERROR, "pw_thread_loop_start failed\n");
++        ret = AVERROR(EFAULT);
++        goto fail;
++    }
++
++    pw_thread_loop_lock(pw_ctx->thread_loop);
++
++    // Core
++    pw_ctx->core = pw_context_connect_fd(
++        pw_ctx->context, fcntl(pw_ctx->pipewire_fd, F_DUPFD_CLOEXEC, 3), NULL, 0);
++    if (!pw_ctx->core) {
++        ret = AVERROR(errno);
++        av_log(ctx, AV_LOG_ERROR, "pw_context_connect_fd failed\n");
++        pw_thread_loop_unlock(pw_ctx->thread_loop);
++        goto fail;
++    }
++
++    pw_core_add_listener(pw_ctx->core, &pw_ctx->core_listener, &core_events,
++                         ctx /* user_data */);
++
++    // Stream
++    pw_ctx->stream = pw_stream_new(
++        pw_ctx->core, "wayland grab",
++        pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY,
++                          "Capture", PW_KEY_MEDIA_ROLE, "Screen", NULL));
++
++    if (!pw_ctx->stream) {
++        av_log(ctx, AV_LOG_ERROR, "pw_stream_new failed\n");
++        ret = AVERROR(ENOMEM);
++        pw_thread_loop_unlock(pw_ctx->thread_loop);
++        goto fail;
++    }
++
++    pw_stream_add_listener(pw_ctx->stream, &pw_ctx->stream_listener,
++                           &stream_events, ctx /* user_data */);
++
++    // Stream parameters
++    pod_builder = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
++    params =
++        av_mallocz(2 * FF_ARRAY_ELEMS(pipewiregrab_formats) * sizeof(*params));
++    n_params = 0;
++
++    /* Scan DRM device capabilities once and only advertise DMA-BUF when the
++     * DRM hwdevice can actually be created. */
++    if (pw_ctx->enable_dmabuf) {
++        drm_init_device_info(ctx);
++        if (init_hw_device_context(ctx) < 0)
++            av_log(ctx, AV_LOG_WARNING,
++                   "DMA-BUF import unavailable; advertising shared memory only\n");
++    }
++
++    for (int i = 0; i < FF_ARRAY_ELEMS(pipewiregrab_formats); i++) {
++        if (pw_ctx->hw_device_ref) {
++            const uint64_t *mods;
++            int n_mods;
++            drm_get_modifiers_for_format(pw_ctx, pipewiregrab_formats[i], &mods,
++                                         &n_mods);
++            params[n_params++] = build_format(pw_ctx, &pod_builder,
++                                              pipewiregrab_formats[i], mods, n_mods);
++        }
++        params[n_params++] =
++            build_format(pw_ctx, &pod_builder, pipewiregrab_formats[i], NULL, 0);
++    }
++
++    ret = pw_stream_connect(
++        pw_ctx->stream, PW_DIRECTION_INPUT, (uint32_t)pw_ctx->pipewire_node,
++        PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS, params,
++        n_params);
++    if (ret != 0) {
++        av_log(ctx, AV_LOG_ERROR, "pw_stream_connect failed\n");
++        pw_thread_loop_unlock(pw_ctx->thread_loop);
++        goto fail;
++    }
++
++    av_log(ctx, AV_LOG_INFO, "Starting screen capture ...\n");
++    pw_thread_loop_unlock(pw_ctx->thread_loop);
++    return 0;
++
++fail:
++    if (pw_ctx->core) {
++        pw_core_disconnect(pw_ctx->core);
++        pw_ctx->core = NULL;
++    }
++    if (pw_ctx->context) {
++        pw_context_destroy(pw_ctx->context);
++        pw_ctx->context = NULL;
++    }
++    if (pw_ctx->thread_loop) {
++        pw_thread_loop_destroy(pw_ctx->thread_loop);
++        pw_ctx->thread_loop = NULL;
++    }
++
++    return ret;
++}
++
++static void portal_open_pipewire_remote(AVFilterContext *ctx) {
++    int ret;
++    int fd;
++    sd_bus_message *reply = NULL;
++    sd_bus_error err = SD_BUS_ERROR_NULL;
++    PipewireGrabContext *pw_ctx = ctx->priv;
++
++    const char *method_name = "OpenPipeWireRemote";
++    ret = sd_bus_call_method(pw_ctx->connection, DESTINATION, OBJECT_PATH,
++                             INTERFACE, method_name, &err, &reply, "oa{sv}",
++                             pw_ctx->session_handle, 0);
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "Call to DBus method '%s' failed: %s\n",
++               method_name, err.message);
++        sd_bus_error_free(&err);
++        portal_abort(ctx, ret, "Failed to open PipeWire remote");
++        return;
++    }
++
++    ret = sd_bus_message_read(reply, "h", &fd);
++    if (ret < 0) {
++        portal_abort(ctx, ret, "Failed to read file descriptor");
++        return;
++    } else
++        av_log(ctx, AV_LOG_DEBUG, "PipeWire fd: %d\n", fd);
++
++    pw_ctx->pipewire_fd = fd;
++    atomic_store(&pw_ctx->dbus_event_loop_running, 0);
++}
++
++static void dbus_signal_data_free(struct DbusSignalData *dbus_signal_data) {
++    sd_bus_slot_unref(dbus_signal_data->slot);
++    av_free(dbus_signal_data);
++}
++
++static int on_start_response_received_callback(sd_bus_message *message,
++                                               void *user_data,
++                                               sd_bus_error *err) {
++    int ret;
++    uint32_t response;
++    uint32_t node;
++    struct DbusSignalData *dbus_signal_data = user_data;
++    AVFilterContext *ctx = dbus_signal_data->ctx;
++    PipewireGrabContext *pw_ctx = ctx->priv;
++
++    dbus_signal_data_free(dbus_signal_data);
++
++    ret = sd_bus_message_read(message, "u", &response);
++    if (ret < 0) {
++        portal_abort(ctx, ret, "Failed to read DBus response");
++        return -1;
++    }
++    if (response != 0) {
++        portal_abort(ctx, AVERROR(EACCES),
++                     "Failed to start screen cast, denied or cancelled by user");
++        return -1;
++    }
++
++    sd_bus_message_enter_container(message, SD_BUS_TYPE_ARRAY, "{sv}");
++    sd_bus_message_enter_container(message, SD_BUS_TYPE_DICT_ENTRY, "sv");
++    sd_bus_message_skip(message, "s");
++    sd_bus_message_enter_container(message, SD_BUS_TYPE_VARIANT, "a(ua{sv})");
++    sd_bus_message_enter_container(message, SD_BUS_TYPE_ARRAY, "(ua{sv})");
++    sd_bus_message_enter_container(message, SD_BUS_TYPE_ARRAY, "(ua{sv})");
++    sd_bus_message_enter_container(message, SD_BUS_TYPE_STRUCT, "ua{sv}");
++
++    ret = sd_bus_message_read(message, "u", &node);
++    if (ret < 0) {
++        portal_abort(ctx, ret, "Failed to read PipeWire node: %s");
++        return -1;
++    }
++    pw_ctx->pipewire_node = node;
++
++    av_log(ctx, AV_LOG_DEBUG, "PipeWire node: %" PRIu64 "\n",
++           pw_ctx->pipewire_node);
++    av_log(ctx, AV_LOG_INFO, "Monitor selected, setting up screen cast\n\n");
++
++    portal_open_pipewire_remote(ctx);
++    return 0;
++}
++
++static void portal_start(AVFilterContext *ctx) {
++    int ret;
++    sd_bus_error err = SD_BUS_ERROR_NULL;
++    PipewireGrabContext *pw_ctx = ctx->priv;
++
++    const char *method_name = "Start";
++    const char *request_token = "pipewiregrabStart";
++
++    ret = subscribe_to_signal(ctx, pw_ctx->sender_name, request_token,
++                              on_start_response_received_callback);
++    if (ret < 0) {
++        portal_abort(ctx, ret, "Failed to subscribe to DBus signal");
++        return;
++    }
++
++    av_log(ctx, AV_LOG_INFO, "Asking for monitor…\n");
++    ret = sd_bus_call_method(pw_ctx->connection, DESTINATION, OBJECT_PATH,
++                             INTERFACE, method_name, &err, NULL, "osa{sv}",
++                             pw_ctx->session_handle, "", 1, "handle_token", "s",
++                             request_token);
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "Call to DBus method '%s' failed: %s\n",
++               method_name, err.message);
++        sd_bus_error_free(&err);
++        portal_abort(ctx, ret, "Failed to start screen cast session");
++    }
++}
++
++static int on_select_sources_response_received_callback(sd_bus_message *message,
++                                                        void *user_data,
++                                                        sd_bus_error *err) {
++    int ret;
++    uint32_t response;
++    struct DbusSignalData *dbus_signal_data = user_data;
++    AVFilterContext *ctx = dbus_signal_data->ctx;
++
++    dbus_signal_data_free(dbus_signal_data);
++
++    ret = sd_bus_message_read(message, "u", &response);
++    if (ret < 0) {
++        portal_abort(ctx, ret, "Failed to read DBus response");
++        return -1;
++    }
++    if (response != 0) {
++        portal_abort(ctx, AVERROR(EACCES), "Failed to select screen cast sources");
++        return -1;
++    }
++
++    portal_start(ctx);
++    return 0;
++}
++
++static void portal_select_sources(AVFilterContext *ctx) {
++    int ret;
++    uint32_t cursor_mode;
++    sd_bus_error err = SD_BUS_ERROR_NULL;
++    PipewireGrabContext *pw_ctx = ctx->priv;
++
++    const char *method_name = "SelectSources";
++    const char *request_token = "pipewiregrabSelectSources";
++
++    ret = subscribe_to_signal(ctx, pw_ctx->sender_name, request_token,
++                              on_select_sources_response_received_callback);
++    if (ret < 0) {
++        portal_abort(ctx, ret, "Failed to subscribe to DBus signal");
++        return;
++    }
++
++    if ((pw_ctx->available_cursor_modes & PORTAL_CURSOR_MODE_EMBEDDED) &&
++        pw_ctx->draw_mouse)
++        cursor_mode = PORTAL_CURSOR_MODE_EMBEDDED;
++    else
++        cursor_mode = PORTAL_CURSOR_MODE_HIDDEN;
++
++    ret = sd_bus_call_method(
++        pw_ctx->connection, DESTINATION, OBJECT_PATH, INTERFACE, method_name,
++        &err, NULL, "oa{sv}", pw_ctx->session_handle, 4, "types", "u",
++        pw_ctx->capture_type, "multiple", "b", 0, "handle_token", "s",
++        request_token, "cursor_mode", "u", cursor_mode);
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "Call to DBus method '%s' failed: %s\n",
++               method_name, err.message);
++        sd_bus_error_free(&err);
++        portal_abort(ctx, ret, "Failed to select sources for screen cast session");
++    }
++}
++
++static int on_create_session_response_received_callback(sd_bus_message *message,
++                                                        void *user_data,
++                                                        sd_bus_error *err) {
++    int ret;
++    uint32_t response;
++    const char *session_handle;
++    const char *type;
++    struct DbusSignalData *dbus_signal_data = user_data;
++    AVFilterContext *ctx = dbus_signal_data->ctx;
++    PipewireGrabContext *pw_ctx = ctx->priv;
++
++    dbus_signal_data_free(dbus_signal_data);
++
++    ret = sd_bus_message_read(message, "u", &response);
++    if (ret < 0) {
++        portal_abort(ctx, ret, "Failed to read DBus response");
++        return -1;
++    }
++    if (response != 0) {
++        portal_abort(ctx, AVERROR(EACCES), "Failed to create screen cast session");
++        return -1;
++    }
++
++    sd_bus_message_enter_container(message, SD_BUS_TYPE_ARRAY, "{sv}");
++    sd_bus_message_enter_container(message, SD_BUS_TYPE_DICT_ENTRY, "sv");
++    sd_bus_message_skip(message, "s");
++    // The XDG Desktop Portal documentation says that the type of `session_handle`
++    // is "o" (object path), but at least on some systems it's actually "s"
++    // (string), so we need to check to make sure we're using the right one.
++    sd_bus_message_peek_type(message, NULL, &type);
++    ret = sd_bus_message_read(message, "v", type, &session_handle);
++    if (ret < 0) {
++        portal_abort(ctx, ret, "Failed to read session handle");
++        return -1;
++    }
++    pw_ctx->session_handle = av_strdup(session_handle);
++
++    portal_select_sources(ctx);
++    return 0;
++}
++
++/**
++ * Function to create a screen cast session
++ *
++ * @param ctx
++ */
++static void portal_create_session(AVFilterContext *ctx) {
++    int ret;
++    sd_bus_error err = SD_BUS_ERROR_NULL;
++    PipewireGrabContext *pw_ctx = ctx->priv;
++
++    const char *method_name = "CreateSession";
++    const char *request_token = "pipewiregrabCreateSession";
++
++    ret = subscribe_to_signal(ctx, pw_ctx->sender_name, request_token,
++                              on_create_session_response_received_callback);
++    if (ret < 0) {
++        portal_abort(ctx, ret, "Failed to subscribe to DBus signal");
++        return;
++    }
++
++    ret = sd_bus_call_method(pw_ctx->connection, DESTINATION, OBJECT_PATH,
++                             INTERFACE, method_name, &err, NULL, "a{sv}", 2,
++                             "handle_token", "s", request_token,
++                             "session_handle_token", "s", "pipewiregrab");
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "Call to DBus method '%s' failed: %s\n",
++               method_name, err.message);
++        sd_bus_error_free(&err);
++        portal_abort(ctx, ret, "Failed to create screen cast session");
++    }
++}
++
++/**
++ * Helper function: get available cursor modes and update the
++ *                  PipewireGrabContext accordingly
++ *
++ * @param ctx
++ */
++static int portal_update_available_cursor_modes(AVFilterContext *ctx) {
++    int ret;
++    sd_bus_error err = SD_BUS_ERROR_NULL;
++    PipewireGrabContext *pw_ctx = ctx->priv;
++
++    ret = sd_bus_get_property_trivial(
++        pw_ctx->connection, DESTINATION, OBJECT_PATH, INTERFACE,
++        "AvailableCursorModes", &err, 'u', &pw_ctx->available_cursor_modes);
++    if (ret < 0)
++        av_log(ctx, AV_LOG_ERROR, "Couldn't retrieve available cursor modes: %s\n",
++               err.message);
++
++    sd_bus_error_free(&err);
++    return ret;
++}
++
++static int create_dbus_connection(AVFilterContext *ctx) {
++    const char *aux;
++    int ret;
++    PipewireGrabContext *pw_ctx = ctx->priv;
++
++    ret = sd_bus_open_user(&pw_ctx->connection);
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "Failed to create DBus connection: %s\n",
++               strerror(-ret));
++        return ret;
++    }
++
++    ret = sd_bus_get_unique_name(pw_ctx->connection, &aux);
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "Failed to get bus name: %s\n", strerror(-ret));
++        return ret;
++    }
++    // From
++    // https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Request.html:
++    // "SENDER is the caller's unique name, with the initial ':' removed and all
++    // '.' replaced by '_'"
++    pw_ctx->sender_name = av_strireplace(aux + 1, ".", "_");
++    av_log(ctx, AV_LOG_DEBUG, "DBus connection created (sender name: %s)\n",
++           pw_ctx->sender_name);
++    return 0;
++}
++
++/**
++ * Use XDG Desktop Portal's ScreenCast interface to open a file descriptor that
++ * can be used by PipeWire to access the screen cast streams.
++ * (https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html)
++ *
++ * @param ctx
++ */
++static int portal_init_screencast(AVFilterContext *ctx) {
++    int ret;
++    PipewireGrabContext *pw_ctx = ctx->priv;
++
++    ret = create_dbus_connection(ctx);
++    if (ret < 0)
++        return ret;
++
++    ret = portal_update_available_cursor_modes(ctx);
++    if (ret < 0)
++        return ret;
++
++    portal_create_session(ctx);
++    if (pw_ctx->portal_error)
++        return pw_ctx->portal_error;
++
++    // The event loop will run until it's stopped by portal_open_pipewire_remote
++    // (if all DBus method calls completed successfully) or portal_abort (in case
++    // of error). In the latter case, pw_ctx->portal_error gets set to a negative
++    // value.
++    atomic_store(&pw_ctx->dbus_event_loop_running, 1);
++    while (atomic_load(&pw_ctx->dbus_event_loop_running)) {
++        ret = sd_bus_process(pw_ctx->connection, NULL);
++        if (ret < 0) {
++            av_log(ctx, AV_LOG_ERROR, "Failed to process DBus event: %s\n",
++                   strerror(-ret));
++            return ret;
++        }
++
++        ret = sd_bus_wait(pw_ctx->connection, 2000);
++        if (ret < 0) {
++            av_log(ctx, AV_LOG_ERROR, "Error while waiting on bus: %s\n",
++                   strerror(-ret));
++            return ret;
++        }
++    }
++    return pw_ctx->portal_error;
++}
++
++static av_cold int pipewiregrab_init(AVFilterContext *ctx) {
++    int ret;
++    PipewireGrabContext *pw_ctx = ctx->priv;
++    if (!pw_ctx) {
++        av_log(ctx, AV_LOG_ERROR, "Invalid private context data\n");
++        return AVERROR(EINVAL);
++    }
++
++    atomic_init(&pw_ctx->dbus_event_loop_running, 0);
++    atomic_init(&pw_ctx->pipewire_initialization_over, 0);
++    pthread_cond_init(&pw_ctx->pipewire_initialization_cond_var, NULL);
++    pthread_mutex_init(&pw_ctx->pipewire_initialization_mutex, NULL);
++    pthread_mutex_init(&pw_ctx->current_frame_mutex, NULL);
++
++    if (pw_ctx->pipewire_fd == 0) {
++        ret = portal_init_screencast(ctx);
++        if (ret != 0) {
++            av_log(ctx, AV_LOG_ERROR, "Couldn't init screen cast\n");
++            return ret;
++        }
++    }
++
++    ret = play_pipewire_stream(ctx);
++    if (ret != 0)
++        return ret;
++
++    // Wait until PipeWire initialization is over
++    pthread_mutex_lock(&pw_ctx->pipewire_initialization_mutex);
++    while (!atomic_load(&pw_ctx->pipewire_initialization_over)) {
++        pthread_cond_wait(&pw_ctx->pipewire_initialization_cond_var,
++                          &pw_ctx->pipewire_initialization_mutex);
++    }
++    pthread_mutex_unlock(&pw_ctx->pipewire_initialization_mutex);
++
++    return pw_ctx->pipewire_error;
++}
++
++static av_cold void pipewiregrab_uninit(AVFilterContext *ctx) {
++    int ret;
++    PipewireGrabContext *pw_ctx = ctx->priv;
++    if (!pw_ctx)
++        return;
++
++    // PipeWire cleanup
++    if (pw_ctx->thread_loop) {
++        pw_thread_loop_stop(pw_ctx->thread_loop);
++    }
++    if (pw_ctx->stream) {
++        pw_stream_disconnect(pw_ctx->stream);
++        pw_stream_destroy(pw_ctx->stream);
++        pw_ctx->stream = NULL;
++    }
++    if (pw_ctx->core) {
++        pw_core_disconnect(pw_ctx->core);
++        pw_ctx->core = NULL;
++    }
++    if (pw_ctx->context) {
++        pw_context_destroy(pw_ctx->context);
++        pw_ctx->context = NULL;
++    }
++    if (pw_ctx->thread_loop) {
++        pw_thread_loop_destroy(pw_ctx->thread_loop);
++        pw_ctx->thread_loop = NULL;
++    }
++    if (pw_ctx->pw_init_called) {
++        pw_deinit();
++        pw_ctx->pw_init_called = 0;
++    }
++    if (pw_ctx->pipewire_fd > 0) {
++        close(pw_ctx->pipewire_fd);
++        pw_ctx->pipewire_fd = 0;
++    }
++    av_frame_free(&pw_ctx->current_frame);
++    av_buffer_unref(&pw_ctx->hw_frames_ref);
++    av_buffer_unref(&pw_ctx->hw_device_ref);
++
++    // DBus cleanup
++    if (pw_ctx->session_handle) {
++        ret = sd_bus_call_method(
++            pw_ctx->connection, DESTINATION, pw_ctx->session_handle,
++            "org.freedesktop.portal.Session", "Close", NULL, NULL, NULL);
++        if (ret < 0)
++            av_log(ctx, AV_LOG_DEBUG, "Failed to close portal session: %s\n",
++                   strerror(-ret));
++
++        av_freep(&pw_ctx->session_handle);
++    }
++    sd_bus_flush_close_unref(pw_ctx->connection);
++    av_freep(&pw_ctx->sender_name);
++}
++
++static int pipewiregrab_config_props(AVFilterLink *outlink) {
++    AVFrame *frame;
++    PipewireGrabContext *pw_ctx = outlink->src->priv;
++
++    AVRational time_base = av_inv_q(pw_ctx->framerate);
++    pw_ctx->frame_duration = av_rescale_q(1, time_base, AV_TIME_BASE_Q);
++    pw_ctx->time_frame = av_gettime_relative();
++
++    outlink->w = pw_ctx->width;
++    outlink->h = pw_ctx->height;
++    outlink->time_base = AV_TIME_BASE_Q;
++    ff_filter_link(outlink)->frame_rate = pw_ctx->framerate;
++
++    if (pw_ctx->hw_frames_ref) {
++        ff_filter_link(outlink)->hw_frames_ctx = av_buffer_ref(pw_ctx->hw_frames_ref);
++        if (!ff_filter_link(outlink)->hw_frames_ctx)
++            return AVERROR(ENOMEM);
++        /* DMA-BUF mode: process_dma_buffer() replaces the frame entirely via
++         * av_frame_unref + av_frame_ref, so we only need an empty placeholder.
++         * ff_get_video_buffer() would fail here because the DRM hw frames
++         * context has no allocation pool. */
++        frame = av_frame_alloc();
++        if (!frame)
++            return AVERROR(ENOMEM);
++    } else {
++        frame = ff_get_video_buffer(outlink, pw_ctx->width, pw_ctx->height);
++        if (!frame)
++            return AVERROR(ENOMEM);
++    }
++    pthread_mutex_lock(&pw_ctx->current_frame_mutex);
++    pw_ctx->current_frame = frame;
++    pthread_mutex_unlock(&pw_ctx->current_frame_mutex);
++
++    return 0;
++}
++
++static int pipewiregrab_request_frame(AVFilterLink *outlink) {
++    int ret;
++    int64_t curtime, delay;
++    PipewireGrabContext *pw_ctx = outlink->src->priv;
++    AVFrame *frame = av_frame_alloc();
++    if (!frame)
++        return AVERROR(ENOMEM);
++
++    pw_ctx->time_frame += pw_ctx->frame_duration;
++    while (1) {
++        curtime = av_gettime_relative();
++        delay = pw_ctx->time_frame - curtime;
++        if (delay <= 0)
++            break;
++        av_usleep(delay);
++    }
++
++    pthread_mutex_lock(&pw_ctx->current_frame_mutex);
++    ret = av_frame_ref(frame, pw_ctx->current_frame);
++    pthread_mutex_unlock(&pw_ctx->current_frame_mutex);
++
++    if (ret < 0) {
++        av_frame_free(&frame);
++        return ret;
++    }
++
++    frame->pts = av_gettime();
++    frame->duration = pw_ctx->frame_duration;
++    frame->sample_aspect_ratio = (AVRational){1, 1};
++
++    return ff_filter_frame(outlink, frame);
++}
++
++static int pipewiregrab_query_formats(AVFilterContext *ctx) {
++    PipewireGrabContext *pw_ctx = ctx->priv;
++    enum AVPixelFormat pix_fmts[] = {
++        pw_ctx->hw_frames_ref ? AV_PIX_FMT_DRM_PRIME : pw_ctx->av_pxl_format,
++        AV_PIX_FMT_NONE};
++
++    return ff_set_common_formats_from_list(ctx, pix_fmts);
++}
++
++static const AVFilterPad pipewiregrab_outputs[] = {
++    {
++        .name = "default",
++        .type = AVMEDIA_TYPE_VIDEO,
++        .request_frame = pipewiregrab_request_frame,
++        .config_props = pipewiregrab_config_props,
++    },
++};
++
++const FFFilter ff_vsrc_pipewiregrab = {
++    .p.name = "pipewiregrab",
++    .p.description =
++        NULL_IF_CONFIG_SMALL("Capture screen or window using PipeWire."),
++    .p.priv_class = &pipewiregrab_class,
++    .p.inputs = NULL,
++    .priv_size = sizeof(PipewireGrabContext),
++    .init = pipewiregrab_init,
++    .uninit = pipewiregrab_uninit,
++    FILTER_OUTPUTS(pipewiregrab_outputs),
++    FILTER_QUERY_FUNC(pipewiregrab_query_formats),
++};
+\ No newline at end of file

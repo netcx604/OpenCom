@@ -1,0 +1,73 @@
+{
+  "name": "jami-daemon-deps",
+  "version-string": "1",
+  "description": "Windows/MSVC dependencies of libjami built with vcpkg",
+  "dependencies": [
+    {
+      "name": "pkgconf",
+      "host": true
+    },
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [
+        "avcodec",
+        "avdevice",
+        "avfilter",
+        "avformat",
+        "swresample",
+        "swscale",
+        "gpl",
+        "opus",
+        "x264",
+        "vpx",
+        "nvcodec",
+        "qsv"
+      ]
+    },
+    "webrtc-audio-processing",
+    {
+      "name": "opendht",
+      "features": [
+        "proxy"
+      ]
+    },
+    "dhtnet",
+    {
+      "name": "portaudio",
+      "platform": "windows"
+    },
+    "argon2",
+    "asio",
+    "fmt",
+    "jsoncpp",
+    {
+      "name": "libarchive",
+      "default-features": false
+    },
+    {
+      "name": "libgit2",
+      "default-features": false,
+      "features": [
+        "pcre2"
+      ]
+    },
+    "llhttp",
+    "msgpack",
+    "openssl",
+    "restinio",
+    {
+      "name": "secp256k1",
+      "features": [
+        "recovery"
+      ]
+    },
+    "simdutf",
+    "speexdsp",
+    "yaml-cpp",
+    {
+      "name": "yffi",
+      "platform": "windows"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OpenCom.Senior" parent="Theme.Material3.Light.NoActionBar">
+        <item name="android:colorBackground">@color/senior_background</item>
+        <item name="colorSurface">@color/senior_surface</item>
+        <item name="colorPrimary">@color/senior_primary</item>
+        <item name="colorOnPrimary">@android:color/white</item>
+        <item name="android:textColor">@color/senior_text</item>
+        <item name="android:statusBarColor">@color/senior_background</item>
+        <item name="android:navigationBarColor">@color/senior_background</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

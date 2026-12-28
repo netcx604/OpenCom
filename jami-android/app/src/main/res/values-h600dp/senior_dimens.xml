@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="senior_call_button_height">108dp</dimen>
+    <dimen name="senior_call_end_height">124dp</dimen>
+    <dimen name="senior_call_ok_height">104dp</dimen>
+    <dimen name="senior_call_button_margin">12dp</dimen>
+    <dimen name="senior_call_name_margin">24dp</dimen>
+    <dimen name="senior_call_duration_margin">8dp</dimen>
+</resources>
