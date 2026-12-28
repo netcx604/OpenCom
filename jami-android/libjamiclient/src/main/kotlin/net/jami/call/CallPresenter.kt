@@ -437,6 +437,12 @@ class CallPresenter @Inject constructor(
         if (state == CallStatus.HUNGUP || state == CallStatus.BUSY || state == CallStatus.PEER_BUSY ||
             state == CallStatus.FAILURE || state == CallStatus.INACTIVE || state == CallStatus.OVER) {
             view.updateCallStatus(state)
+            runCatching {
+                call.pendingCalls.blockingFirst().forEach { participant ->
+                    val pendingCall = participant.call ?: return@forEach
+                    pendingCall.id?.let { id -> mCallService.hangUp(pendingCall.account, id) }
+                }
+            }
             finish()
             return
         }

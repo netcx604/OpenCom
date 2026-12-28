@@ -116,6 +116,9 @@ class SeniorCallFragment : BaseSupportFragment<CallPresenter, CallView>(), CallV
     private var missedRecorded = false
     private var callLogRecorded = false
     private var callLogTimestamp = 0L
+    private val groupParticipantIds = ArrayList<String>()
+    private var groupParticipantsStarted = false
+    private var wasGroupCall = false
     private var lastStatusRes: Int? = null
     private var currentAudioState: AudioState? = null
     private var currentAudioHasVideo = false
@@ -125,6 +128,10 @@ class SeniorCallFragment : BaseSupportFragment<CallPresenter, CallView>(), CallV
     override fun initPresenter(presenter: CallPresenter) {
         val args = requireArguments()
         presenter.wantVideo = false
+        args.getStringArrayList(EXTRA_GROUP_PARTICIPANTS)?.let {
+            groupParticipantIds.clear()
+            groupParticipantIds.addAll(it)
+        }
         args.getString(CallFragmentKeys.KEY_ACTION)?.let { action ->
             if (action == Intent.ACTION_CALL) {
                 outgoingCall = true
@@ -508,9 +515,25 @@ class SeniorCallFragment : BaseSupportFragment<CallPresenter, CallView>(), CallV
         if (binding?.seniorCallStatus?.text.isNullOrBlank()) {
             binding?.seniorCallStatus?.text = getString(R.string.senior_connecting)
         }
+        requestGroupParticipants()
         if (outgoingCall && !wasConnected && !endingMessageShown && !noAnswerTimerStarted) {
             noAnswerTimerStarted = true
             mainHandler.postDelayed(noAnswerRunnable, NO_ANSWER_TIMEOUT_MS)
+        }
+    }
+
+    private fun requestGroupParticipants() {
+        if (groupParticipantsStarted || !outgoingCall || groupParticipantIds.isEmpty()) return
+        groupParticipantsStarted = true
+        val accountId = currentAccountId
+            ?: ConversationPath.fromBundle(requireArguments())?.accountId
+            ?: return
+        val ids = ArrayList(groupParticipantIds)
+        groupParticipantIds.clear()
+        for (id in ids) {
+            if (Regex("^[0-9a-f]{40}$").matches(id)) {
+                presenter.addConferenceParticipant(accountId, Uri.fromId(id))
+            }
         }
     }
 
@@ -570,6 +593,7 @@ class SeniorCallFragment : BaseSupportFragment<CallPresenter, CallView>(), CallV
             CallStatus.CURRENT -> {
                 wasConnected = true
                 cancelNoAnswerTimer()
+                requestGroupParticipants()
                 R.string.senior_connected
             }
             CallStatus.HOLD -> R.string.senior_held
@@ -655,8 +679,30 @@ class SeniorCallFragment : BaseSupportFragment<CallPresenter, CallView>(), CallV
 
     override fun updateConfInfo(conf: Conference, info: List<ParticipantInfo>) {
         val b = binding ?: return
-        val vm = info.firstOrNull()?.contact
-        val displayName = resolveCallerName(conf.accountId, vm)
+        // The daemon reports the local account as a conference participant with uri="".
+        // Hide it so only the remote callers are listed.
+        val remote = info.filter { !it.contact.contact.isUser }
+        val activeRemote = remote.filter { !it.pending }
+        val pendingRemote = remote.filter { it.pending }
+        val vm = (activeRemote.ifEmpty { pendingRemote }).firstOrNull()?.contact
+            ?: info.firstOrNull()?.contact
+        val vms = (activeRemote + pendingRemote).map { it.contact }
+            .distinctBy { it.contact.uri.rawRingId }
+        val isGroup = conf.isConference || remote.size > 1 || vms.size > 1 ||
+            groupParticipantsStarted || wasGroupCall
+        if (isGroup) wasGroupCall = true
+        val displayName = if (isGroup) {
+            val names = vms.map { resolveCallerName(conf.accountId, it) }.distinct()
+                .ifEmpty { listOf(getString(R.string.senior_unknown_caller)) }
+            val shown = names.take(3).joinToString(", ")
+            val extra = names.size - 3
+            getString(
+                R.string.senior_group_call_with,
+                if (extra > 0) "$shown ${getString(R.string.senior_group_call_more, extra)}" else shown
+            )
+        } else {
+            resolveCallerName(conf.accountId, vm)
+        }
         currentAccountId = conf.accountId
         vm?.contact?.uri?.let { uri ->
             currentContactId = uri.rawRingId
@@ -861,12 +907,15 @@ class SeniorCallFragment : BaseSupportFragment<CallPresenter, CallView>(), CallV
         const val KEY_MISSED_NAME = "name"
         const val KEY_MISSED_TIME = "time"
 
+        const val EXTRA_GROUP_PARTICIPANTS = "senior_group_participants"
+
         fun newInstance(
             action: String,
             path: ConversationPath?,
             contactId: String?,
             hasVideo: Boolean,
-            option: String? = null
+            option: String? = null,
+            groupParticipants: ArrayList<String>? = null
         ): SeniorCallFragment = SeniorCallFragment().apply {
             arguments = Bundle().apply {
                 putString(CallFragmentKeys.KEY_ACTION, action)
@@ -874,6 +923,9 @@ class SeniorCallFragment : BaseSupportFragment<CallPresenter, CallView>(), CallV
                 path?.toBundle(this)
                 putString(Intent.EXTRA_PHONE_NUMBER, contactId)
                 putBoolean("HAS_VIDEO", false)
+                if (groupParticipants != null) {
+                    putStringArrayList(EXTRA_GROUP_PARTICIPANTS, groupParticipants)
+                }
             }
         }
 

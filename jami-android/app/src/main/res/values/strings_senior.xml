@@ -211,4 +211,12 @@
     <string name="senior_pair_code_accept">Code stimmt – Annehmen</string>
     <string name="senior_pair_code_sender">Abgleich-Code: %1$s</string>
     <string name="senior_pair_code_sender_hint">Der andere muss denselben Code sehen.</string>
+    <string name="senior_group_call_button">Gruppe anrufen</string>
+    <string name="senior_group_call_title">Gruppe anrufen</string>
+    <string name="senior_group_call_message">Wählen Sie mindestens zwei Kontakte aus.</string>
+    <string name="senior_group_call_selected">Ausgewählt: %1$d</string>
+    <string name="senior_group_call_confirm">Gruppe anrufen (%1$d)</string>
+    <string name="senior_group_call_max">Maximal %1$d Personen pro Gruppenanruf.</string>
+    <string name="senior_group_call_with">Gruppe: %1$s</string>
+    <string name="senior_group_call_more">+%1$d</string>
 </resources>

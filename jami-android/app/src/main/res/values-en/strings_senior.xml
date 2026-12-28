@@ -211,4 +211,12 @@
     <string name="senior_pair_code_accept">Code matches – Accept</string>
     <string name="senior_pair_code_sender">Match code: %1$s</string>
     <string name="senior_pair_code_sender_hint">The other person must see the same code.</string>
+    <string name="senior_group_call_button">Call group</string>
+    <string name="senior_group_call_title">Call group</string>
+    <string name="senior_group_call_message">Select at least two contacts.</string>
+    <string name="senior_group_call_selected">Selected: %1$d</string>
+    <string name="senior_group_call_confirm">Call group (%1$d)</string>
+    <string name="senior_group_call_max">Maximum %1$d people per group call.</string>
+    <string name="senior_group_call_with">Group: %1$s</string>
+    <string name="senior_group_call_more">+%1$d</string>
 </resources>

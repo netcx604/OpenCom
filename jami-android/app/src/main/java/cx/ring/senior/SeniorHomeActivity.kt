@@ -69,6 +69,7 @@ import net.jami.daemon.Blob
 import net.jami.model.Account
 import net.jami.model.AccountConfig
 import net.jami.model.ConfigKey
+import net.jami.model.Call.CallStatus
 import net.jami.model.Contact
 import net.jami.model.Conversation
 import net.jami.model.Uri
@@ -238,17 +239,36 @@ class SeniorHomeActivity : AppCompatActivity() {
             // Keep the senior controls in a comfortable phone-width column on tablets /
             // very wide screens instead of stretching buttons across the whole display.
             val sidePadding = ((resources.displayMetrics.widthPixels - dp(560)) / 2).coerceAtLeast(0)
+            // Apply top/bottom insets to the fixed header/footer instead of the root
+            // LinearLayout. Root padding is not reliably subtracted from a weighted
+            // ScrollView child and can push the bottom button row off-screen.
             v.updatePadding(
                 left = bars.left + sidePadding,
-                top = bars.top,
+                top = 0,
                 right = bars.right + sidePadding,
-                bottom = bars.bottom
+                bottom = 0
+            )
+            val b = binding ?: return@setOnApplyWindowInsetsListener insets
+            val side = dp(if (compactHomeLayout) 12 else 20)
+            b.seniorTitle.updatePadding(
+                left = side,
+                top = bars.top + dp(if (compactHomeLayout) 4 else 16),
+                right = side,
+                bottom = 0
+            )
+            (b.seniorAddContact.parent as? View)?.updatePadding(
+                left = side,
+                top = dp(if (compactHomeLayout) 4 else 8),
+                right = side,
+                bottom = bars.bottom + dp(if (compactHomeLayout) 8 else 16)
             )
             insets
         }
 
         applyCompactHomeLayoutIfNeeded()
+        ViewCompat.requestApplyInsets(binding!!.seniorRoot)
         binding!!.seniorAddContact.setOnClickListener { showAddContactNearbyDialog() }
+        binding!!.seniorGroupCall.setOnClickListener { showGroupCallDialog() }
         binding!!.seniorRemoveContact.setOnClickListener { showContactPicker() }
         binding!!.seniorCallHistory.setOnClickListener {
             mAccountService.currentAccount?.let { showCallHistoryDialog(it) }
@@ -366,10 +386,16 @@ class SeniorHomeActivity : AppCompatActivity() {
         b.seniorNotificationButton.textSize = 21f
         b.seniorRetryButton.textSize = 22f
         b.seniorAddContact.textSize = 23f
+        b.seniorGroupCall.textSize = 19f
         b.seniorRemoveContact.textSize = 19f
-        b.seniorCallHistory.textSize = 19f
-        b.seniorShowId.textSize = 19f
+        b.seniorCallHistory.textSize = 18f
+        b.seniorShowId.textSize = 18f
+        b.seniorCallHistory.maxLines = 1
+        b.seniorShowId.maxLines = 1
+        b.seniorCallHistory.setPadding(dp(8), 0, dp(8), 0)
+        b.seniorShowId.setPadding(dp(8), 0, dp(8), 0)
         b.seniorAddContact.cornerRadius = dp(18)
+        b.seniorGroupCall.cornerRadius = dp(16)
         b.seniorRemoveContact.cornerRadius = dp(16)
         b.seniorCallHistory.cornerRadius = dp(16)
         b.seniorShowId.cornerRadius = dp(16)
@@ -383,9 +409,15 @@ class SeniorHomeActivity : AppCompatActivity() {
         setButtonHeight(b.seniorNotificationButton, 60, 4)
         setButtonHeight(b.seniorRetryButton, 60, 4)
         setButtonHeight(b.seniorAddContact, 64, 0)
+        setButtonHeight(b.seniorGroupCall, 48, 4)
         setButtonHeight(b.seniorRemoveContact, 48, 4)
-        setButtonHeight(b.seniorCallHistory, 48, 4)
-        setButtonHeight(b.seniorShowId, 48, 4)
+        setButtonHeight(b.seniorCallHistory, 48, 0)
+        setButtonHeight(b.seniorShowId, 48, 0)
+        (b.seniorCallHistory.parent as? View)?.let { row ->
+            val rowLp = row.layoutParams as? LinearLayout.LayoutParams ?: return@let
+            rowLp.topMargin = dp(4)
+            row.layoutParams = rowLp
+        }
         (b.seniorAddContact.parent as? LinearLayout)?.setPadding(side, dp(4), side, dp(8))
         (b.seniorEmptyHint.parent as? View)?.setPadding(side, dp(8), side, dp(8))
         b.seniorEmptyHint.textSize = 21f
@@ -413,7 +445,9 @@ class SeniorHomeActivity : AppCompatActivity() {
 
     private fun resumeActiveCallIfNeeded() {
         if (isFinishing || isDestroyed) return
-        val conference = mCallService.activeConference()
+        // Ignore a conference that is only in HOLD/ACTIVE_DETACHED while the daemon is still
+        // tearing it down after a local hangup; resuming it would open a ghost call screen.
+        val conference = mCallService.activeConference()?.takeIf { it.state == CallStatus.CURRENT }
         val callId = if (conference != null) {
             conference.call?.id ?: conference.id
         } else {
@@ -778,6 +812,7 @@ class SeniorHomeActivity : AppCompatActivity() {
         b.seniorContactsContainer.removeAllViews()
         b.seniorEmptyHint.isVisible = true
         b.seniorRemoveContact.isVisible = false
+        b.seniorGroupCall.isVisible = false
         contactDisplayNames.clear()
         renderedKey = null
     }
@@ -802,6 +837,7 @@ class SeniorHomeActivity : AppCompatActivity() {
             emptyList()
         }
         b.seniorRemoveContact.isVisible = contacts.isNotEmpty()
+        b.seniorGroupCall.isVisible = contacts.size >= 2
         val pendingShown = pending.take(pendingVisibleLimit)
         val contactsShown = contacts.take(contactVisibleLimit)
         val key = pendingShown.joinToString("|") { it.uri.uri } + "#" +
@@ -1688,6 +1724,142 @@ class SeniorHomeActivity : AppCompatActivity() {
             .putExtras(ConversationPath.toBundle(account.accountId, conversationUri))
             .putExtra(Intent.EXTRA_PHONE_NUMBER, contact.uri.uri)
             .putExtra(CallFragment.KEY_HAS_VIDEO, false)
+        startActivity(intent)
+    }
+
+    private fun showGroupCallDialog() {
+        val account = mAccountService.currentAccount ?: return
+        val contacts = try {
+            account.contacts.values
+                .filter {
+                    !it.isBlocked && !it.isUser && it.status == Contact.Status.CONFIRMED
+                }
+                .sortedWith(compareBy<Contact> { sortNameFor(account, it).lowercase() }
+                    .thenBy { it.uri.rawRingId })
+        } catch (e: Exception) {
+            emptyList()
+        }
+        if (contacts.size < 2) return
+
+        val selected = LinkedHashSet<String>()
+        val container = dialogContainer()
+        var dialog: AlertDialog? = null
+        addDialogTitle(container, getString(R.string.senior_group_call_title))
+        addDialogText(container, getString(R.string.senior_group_call_message))
+        val statusView = TextView(this).apply {
+            textSize = 21f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(getColor(R.color.senior_primary))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, 0)
+        }
+        container.addView(statusView, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        val rows = ArrayList<Pair<String, MaterialButton>>()
+        for (contact in contacts) {
+            val id = contact.uri.rawRingId
+            if (!Regex("^[0-9a-f]{40}$").matches(id)) continue
+            val name = sortNameFor(account, contact)
+            val button = bigButton(name, R.color.senior_neutral, 68f, 23f)
+            button.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            button.tag = name
+            rows.add(id to button)
+            container.addView(button)
+        }
+        val confirm = addDialogButton(
+            container,
+            getString(R.string.senior_group_call_confirm, 0),
+            R.color.senior_green,
+            80f,
+            25f
+        ) {
+            if (selected.size < 2) return@addDialogButton
+            val chosen = contacts.filter { selected.contains(it.uri.rawRingId) }
+            if (chosen.size < 2) return@addDialogButton
+            dialog?.dismiss()
+            startGroupCall(account, chosen)
+        }
+        confirm.isEnabled = false
+        addDialogButton(
+            container,
+            getString(R.string.senior_add_dialog_cancel),
+            R.color.senior_neutral,
+            70f,
+            22f
+        ) {
+            dialog?.dismiss()
+        }
+        fun update() {
+            updateGroupSelection(account, rows, selected, statusView, confirm)
+        }
+        for ((id, button) in rows) {
+            button.setOnClickListener {
+                if (selected.contains(id)) {
+                    selected.remove(id)
+                } else if (selected.size >= GROUP_MAX_PARTICIPANTS) {
+                    Toast.makeText(
+                        this,
+                        getString(R.string.senior_group_call_max, GROUP_MAX_PARTICIPANTS),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@setOnClickListener
+                } else {
+                    selected.add(id)
+                }
+                update()
+            }
+        }
+        update()
+        dialog = showSeniorDialog(container)
+    }
+
+    private fun updateGroupSelection(
+        account: Account,
+        rows: List<Pair<String, MaterialButton>>,
+        selected: Set<String>,
+        statusView: TextView,
+        confirm: MaterialButton? = null
+    ) {
+        statusView.text = getString(R.string.senior_group_call_selected, selected.size)
+        confirm?.let {
+            it.isEnabled = selected.size >= 2
+            it.text = getString(R.string.senior_group_call_confirm, selected.size)
+        }
+        for ((id, button) in rows) {
+            val contact = account.contacts[id]
+            val name = if (contact != null) sortNameFor(account, contact) else (button.tag as? String ?: id.takeLast(4))
+            val isSelected = selected.contains(id)
+            button.backgroundTintList = ColorStateList.valueOf(
+                getColor(if (isSelected) R.color.senior_green else R.color.senior_neutral)
+            )
+            button.text = if (isSelected) "$name ✓" else name
+        }
+    }
+
+    private fun startGroupCall(account: Account, contacts: List<Contact>) {
+        if (contacts.size < 2) return
+        val first = contacts.first()
+        val conversationUri = try {
+            first.conversationUri.blockingFirst()
+        } catch (e: Exception) {
+            first.uri
+        }
+        val additional = ArrayList<String>()
+        for (contact in contacts.drop(1)) {
+            val id = contact.uri.rawRingId
+            if (Regex("^[0-9a-f]{40}$").matches(id)) additional.add(id)
+        }
+        val intent = Intent(Intent.ACTION_CALL)
+            .setClass(this, CallActivity::class.java)
+            .putExtras(ConversationPath.toBundle(account.accountId, conversationUri))
+            .putExtra(Intent.EXTRA_PHONE_NUMBER, first.uri.uri)
+            .putExtra(CallFragment.KEY_HAS_VIDEO, false)
+            .putStringArrayListExtra(SeniorCallFragment.EXTRA_GROUP_PARTICIPANTS, additional)
         startActivity(intent)
     }
 
@@ -2811,6 +2983,7 @@ class SeniorHomeActivity : AppCompatActivity() {
         private const val KEY_MIC_PERMISSION_ASKED = "senior_mic_permission_asked"
         private const val KEY_NEARBY_PERMISSION_ASKED = "senior_nearby_permission_asked"
         private const val OUTGOING_RETRY_MS = 20_000L
+        private const val GROUP_MAX_PARTICIPANTS = 8
         private const val MAX_BACKUP_FILE_BYTES = 32L * 1024L * 1024L
         private const val OUTGOING_MAX_AUTO_RETRIES = 3
         private const val NAME_REG_SUCCESS = 0

@@ -121,7 +121,14 @@ class CallActivity : AppCompatActivity() {
             Intent.ACTION_CALL -> {
                 val contactId = intent.getStringExtra(Intent.EXTRA_PHONE_NUMBER)
                 val fragment = if (senior)
-                    SeniorCallFragment.newInstance(action, fromIntent(intent), contactId, false, acceptOption)
+                    SeniorCallFragment.newInstance(
+                        action,
+                        fromIntent(intent),
+                        contactId,
+                        false,
+                        acceptOption,
+                        intent.getStringArrayListExtra(SeniorCallFragment.EXTRA_GROUP_PARTICIPANTS)
+                    )
                 else
                     CallFragment.newInstance(action, fromIntent(intent), contactId, wantVideo, acceptOption)
                 supportFragmentManager.beginTransaction()

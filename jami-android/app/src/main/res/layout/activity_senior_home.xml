@@ -176,6 +176,23 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical" />
 
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/senior_group_call"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="64dp"
+                android:layout_marginTop="8dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/senior_group_call_button"
+                android:textAllCaps="false"
+                android:textColor="@color/senior_primary"
+                android:textSize="22sp"
+                android:visibility="gone"
+                app:cornerRadius="20dp"
+                app:strokeColor="@color/senior_primary"
+                app:strokeWidth="2dp" />
+
             <LinearLayout
                 android:id="@+id/senior_nearby_container"
                 android:layout_width="match_parent"
@@ -234,37 +251,47 @@
             app:strokeColor="@color/senior_red"
             app:strokeWidth="2dp" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/senior_call_history"
-            style="@style/Widget.Material3.Button.OutlinedButton"
+        <LinearLayout
+            android:id="@+id/senior_bottom_row"
             android:layout_width="match_parent"
-            android:layout_height="64dp"
+            android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:text="@string/senior_call_history_button"
-            android:textAllCaps="false"
-            android:textColor="@color/senior_primary"
-            android:textSize="22sp"
-            android:visibility="gone"
-            app:cornerRadius="20dp"
-            app:strokeColor="@color/senior_primary"
-            app:strokeWidth="2dp" />
+            android:baselineAligned="false"
+            android:orientation="horizontal">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/senior_show_id"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="match_parent"
-            android:layout_height="64dp"
-            android:layout_marginTop="8dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:text="@string/senior_show_id"
-            android:textAllCaps="false"
-            android:textColor="@color/senior_primary"
-            android:textSize="22sp"
-            app:cornerRadius="20dp"
-            app:strokeColor="@color/senior_primary"
-            app:strokeWidth="2dp" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/senior_call_history"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="64dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/senior_call_history_button"
+                android:textAllCaps="false"
+                android:textColor="@color/senior_primary"
+                android:textSize="22sp"
+                android:visibility="gone"
+                app:cornerRadius="20dp"
+                app:strokeColor="@color/senior_primary"
+                app:strokeWidth="2dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/senior_show_id"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="64dp"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/senior_show_id"
+                android:textAllCaps="false"
+                android:textColor="@color/senior_primary"
+                android:textSize="22sp"
+                app:cornerRadius="20dp"
+                app:strokeColor="@color/senior_primary"
+                app:strokeWidth="2dp" />
+        </LinearLayout>
     </LinearLayout>
 </LinearLayout>
