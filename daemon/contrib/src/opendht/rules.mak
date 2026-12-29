@@ -26,5 +26,6 @@ $(TARBALLS)/opendht-$(OPENDHT_VERSION).tar.gz:
 opendht: opendht-$(OPENDHT_VERSION).tar.gz
 	$(UNPACK)
 	$(MOVE)
+	$(APPLY) $(SRC)/opendht/0001-restart-proxy-listeners-after-stream-end.patch
 
 CMAKE_PKGS += opendht

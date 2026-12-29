@@ -1,0 +1,116 @@
+--- a/src/dht_proxy_client.cpp	2026-12-29 13:30:00.471483994 +0100
++++ b/src/dht_proxy_client.cpp	2026-12-29 13:32:57.816091284 +0100
+@@ -1116,6 +1116,7 @@
+             }
+         });
+         request->add_on_done_callback([this, opstate, reqid](const http::Response& response) {
++            bool retry = false;
+             if (response.status_code != 200) {
+                 if (logger_)
+                     logger_->error("[proxy:client] [listen] send request #{} failed with code={}",
+@@ -1124,11 +1125,23 @@
+                 opstate->ok.store(false);
+                 if (not response.aborted and response.status_code == 0)
+                     opFailed();
++                else if (not response.aborted)
++                    retry = true;
++            } else if (not response.aborted) {
++                // A listen stream must stay open until it is cancelled. A clean end means
++                // that the proxy closed it (restart, idle timeout, network timeout). Re-arm
++                // it, otherwise the account stays "connected" but receives no values/calls.
++                if (logger_)
++                    logger_->debug("[proxy:client] [listen] request #{} ended, rescheduling", reqid);
++                opstate->ok.store(false);
++                retry = true;
+             }
+             if (not isDestroying_) {
+                 std::lock_guard l(requestLock_);
+                 requests_.erase(reqid);
+             }
++            if (retry and not opstate->stop and not isDestroying_)
++                scheduleListenerRestart();
+         });
+         {
+             std::lock_guard l(requestLock_);
+@@ -1149,7 +1162,41 @@
+     } catch (const std::exception& e) {
+         if (logger_)
+             logger_->error("[proxy:client] [listen] request failed: {}", e.what());
++        opstate->ok.store(false);
++        scheduleListenerRestart();
++    }
++}
++
++void
++DhtProxyClient::scheduleListenerRestart()
++{
++    if (isDestroying_ || !listenerRestartTimer_)
++        return;
++    {
++        std::lock_guard l(lockCurrentProxyInfos_);
++        if (statusIpv4_ == NodeStatus::Disconnected && statusIpv6_ == NodeStatus::Disconnected)
++            return;
+     }
++    if (logger_)
++        logger_->debug("[proxy:client] [listeners] connection ended, scheduling restart");
++    listenerRestartTimer_->expires_at(std::chrono::steady_clock::now() + std::chrono::seconds(2));
++    listenerRestartTimer_->async_wait(std::bind(&DhtProxyClient::restartListeners, this, std::placeholders::_1));
++}
++
++void
++DhtProxyClient::forceListenerRefresh()
++{
++    asio::post(httpContext_, [this]() {
++        if (isDestroying_ || !listenerRestartTimer_)
++            return;
++        {
++            std::lock_guard l(lockCurrentProxyInfos_);
++            if (statusIpv4_ == NodeStatus::Disconnected && statusIpv6_ == NodeStatus::Disconnected)
++                return;
++        }
++        listenerRestartTimer_->expires_at(std::chrono::steady_clock::now() + std::chrono::seconds(1));
++        listenerRestartTimer_->async_wait(std::bind(&DhtProxyClient::restartListeners, this, std::placeholders::_1));
++    });
+ }
+ 
+ void
+@@ -1190,6 +1237,11 @@
+ 
+     if (isDestroying_)
+         return;
++    {
++        std::lock_guard l(lockCurrentProxyInfos_);
++        if (statusIpv4_ == NodeStatus::Disconnected && statusIpv6_ == NodeStatus::Disconnected)
++            return;
++    }
+     if (logger_)
+         logger_->d("[proxy:client] [listeners] refresh permanent puts");
+ 
+--- a/include/opendht/dht_proxy_client.h	2026-12-29 13:30:00.473568268 +0100
++++ b/include/opendht/dht_proxy_client.h	2026-12-29 13:32:57.817569335 +0100
+@@ -291,10 +291,15 @@
+     virtual size_t getStorageLimit() const override { return 0; }
+     void setLocalStorageLimit(size_t) override {}
+     virtual size_t getLocalStorageLimit() const override { return STORAGE_LIMIT_UNLIMITED; }
+-    void connectivityChanged(sa_family_t) override { getProxyInfos(); }
++    void connectivityChanged(sa_family_t) override
++    {
++        getProxyInfos();
++        forceListenerRefresh();
++    }
+     void connectivityChanged() override
+     {
+         getProxyInfos();
++        forceListenerRefresh();
+         loopSignal_();
+     }
+ 
+@@ -321,6 +326,8 @@
+     SockAddr parsePublicAddress(const Json::Value& val);
+ 
+     void opFailed();
++    void scheduleListenerRestart();
++    void forceListenerRefresh();
+ 
+     void handleExpireListener(const asio::error_code& ec, const InfoHash& key);
+ 
