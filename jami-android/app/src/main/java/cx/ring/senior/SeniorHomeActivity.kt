@@ -25,6 +25,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.text.Spannable
@@ -64,6 +65,7 @@ import cx.ring.utils.AndroidFileUtils
 import cx.ring.utils.ConversationPath
 import cx.ring.utils.DeviceUtils
 import dagger.hilt.android.AndroidEntryPoint
+import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.disposables.CompositeDisposable
 import net.jami.daemon.Blob
 import net.jami.model.Account
@@ -77,6 +79,7 @@ import net.jami.services.AccountService
 import net.jami.services.CallService
 import net.jami.services.ContactService
 import net.jami.services.ConversationFacade
+import net.jami.services.HardwareService
 import net.jami.services.NotificationService
 import net.jami.services.PreferencesService
 import net.jami.utils.QRCodeUtils
@@ -95,12 +98,14 @@ class SeniorHomeActivity : AppCompatActivity() {
     @Inject lateinit var mConversationFacade: ConversationFacade
     @Inject lateinit var mPreferencesService: PreferencesService
     @Inject lateinit var mCallService: CallService
+    @Inject lateinit var mHardwareService: HardwareService
 
     private var binding: ActivitySeniorHomeBinding? = null
     private val mDisposable = CompositeDisposable()
     private val callsDisposable = CompositeDisposable()
     private val labelDisposables = CompositeDisposable()
     private val handler = Handler(Looper.getMainLooper())
+    private var lastConnectivityRefreshAt = 0L
     private var creatingAccount = false
     private var accountCreationFailed = false
     private var renderedKey: String? = null
@@ -303,6 +308,22 @@ class SeniorHomeActivity : AppCompatActivity() {
                 })
         )
         mDisposable.add(
+            mAccountService.observableAccountList
+                .switchMap { accounts ->
+                    val current = mAccountService.currentAccount
+                    val account = accounts.firstOrNull { it.accountId == current?.accountId } ?: accounts.firstOrNull()
+                    account?.getPendingSubject() ?: Observable.empty<List<Conversation>>()
+                }
+                .observeOn(DeviceUtils.uiScheduler)
+                .subscribe({ pending ->
+                    renderedKey = null
+                    Log.i(TAG, "Pending requests changed (${pending.size}); refreshing UI")
+                    if (!isFinishing && !isDestroyed) refreshUi()
+                }, { e ->
+                    Log.w(TAG, "Cannot observe pending requests", e)
+                })
+        )
+        mDisposable.add(
             mAccountService.nameRegistrationResults
                 .observeOn(DeviceUtils.uiScheduler)
                 .subscribe({ (accountId, state, _) ->
@@ -469,6 +490,13 @@ class SeniorHomeActivity : AppCompatActivity() {
         super.onResume()
         handler.removeCallbacks(refreshRunnable)
         handler.post(refreshRunnable)
+        val now = SystemClock.elapsedRealtime()
+        if ((lastConnectivityRefreshAt == 0L || now - lastConnectivityRefreshAt >= CONNECTIVITY_REFRESH_THROTTLE_MS) &&
+            mPreferencesService.hasNetworkConnected() && !mCallService.hasActiveCalls()) {
+            lastConnectivityRefreshAt = now
+            Log.i(TAG, "Refreshing DHT proxy listeners on resume")
+            mHardwareService.connectivityChanged(true)
+        }
     }
 
     override fun onPause() {
@@ -2303,6 +2331,7 @@ class SeniorHomeActivity : AppCompatActivity() {
             Log.w(TAG, "Cannot build vCard payload", e)
             Blob()
         }
+        Log.i(TAG, "Trust request queued for ${id.take(8)}...")
         mAccountService.sendTrustRequest(accountId, Uri.fromId(id), blob)
     }
 
@@ -2983,6 +3012,7 @@ class SeniorHomeActivity : AppCompatActivity() {
         private const val KEY_MIC_PERMISSION_ASKED = "senior_mic_permission_asked"
         private const val KEY_NEARBY_PERMISSION_ASKED = "senior_nearby_permission_asked"
         private const val OUTGOING_RETRY_MS = 20_000L
+        private const val CONNECTIVITY_REFRESH_THROTTLE_MS = 10_000L
         private const val GROUP_MAX_PARTICIPANTS = 8
         private const val MAX_BACKUP_FILE_BYTES = 32L * 1024L * 1024L
         private const val OUTGOING_MAX_AUTO_RETRIES = 3
