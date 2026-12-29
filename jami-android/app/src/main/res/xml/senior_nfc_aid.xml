@@ -5,6 +5,7 @@
     <aid-group
         android:description="@string/senior_nfc_aid_description"
         android:category="other">
+        <aid-filter android:name="F04F50434F4D01" />
         <aid-filter android:name="D2760000850101" />
     </aid-group>
 </host-apdu-service>

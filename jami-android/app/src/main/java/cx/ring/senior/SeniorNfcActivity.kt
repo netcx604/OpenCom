@@ -33,7 +33,8 @@ import kotlin.math.min
 
 /**
  * Reader side of the NFC contact exchange. The other phone simply has OpenCom open; its
- * SeniorNfcHceService answers with an NDEF external record containing id + display name.
+ * SeniorNfcHceService answers directly to OpenCom's proprietary AID with an id + display
+ * name payload. Older OpenCom versions are still supported through the Type 4 NDEF fallback.
  */
 class SeniorNfcActivity : AppCompatActivity() {
     private var binding: ActivitySeniorNfcBinding? = null
@@ -134,8 +135,7 @@ class SeniorNfcActivity : AppCompatActivity() {
 
     private fun handleTag(tag: Tag) {
         Log.i(TAG, "NFC tag detected: ${tag.techList.joinToString()}")
-        val message = readNdefMessage(tag)
-        val contact = parseContact(message)
+        val contact = readOpenComContact(tag) ?: parseContact(readNdefMessage(tag))
         if (contact != null) {
             Log.i(TAG, "NFC contact read: id=${contact.first.take(8)}...")
             if (finishedResult.compareAndSet(false, true)) {
@@ -160,6 +160,24 @@ class SeniorNfcActivity : AppCompatActivity() {
                     showStatus(getString(R.string.senior_nfc_invalid), showSettings = false)
                     Toast.makeText(this, R.string.senior_nfc_invalid, Toast.LENGTH_SHORT).show()
                 }
+            }
+        }
+    }
+
+    private fun readOpenComContact(tag: Tag): Pair<String, String>? {
+        val iso = IsoDep.get(tag) ?: return null
+        return try {
+            iso.connect()
+            iso.timeout = 3000
+            val payload = transceive(iso, SELECT_OPENCOM_AID)
+            parseContactText(String(payload, Charsets.UTF_8))
+        } catch (e: Exception) {
+            Log.d(TAG, "OpenCom AID read not available: ${e.message}")
+            null
+        } finally {
+            try {
+                iso.close()
+            } catch (_: Exception) {
             }
         }
     }
@@ -275,13 +293,17 @@ class SeniorNfcActivity : AppCompatActivity() {
             } catch (_: Exception) {
                 continue
             }
-            val lines = payload.split('\n', limit = 2)
-            val id = lines.firstOrNull()?.trim()?.lowercase().orEmpty()
-            if (!ID_REGEX.matches(id)) continue
-            val name = lines.getOrNull(1)?.trim().orEmpty().take(60)
-            return id to name
+            parseContactText(payload)?.let { return it }
         }
         return null
+    }
+
+    private fun parseContactText(payload: String): Pair<String, String>? {
+        val lines = payload.split('\n', limit = 2)
+        val id = lines.firstOrNull()?.trim()?.lowercase().orEmpty()
+        if (!ID_REGEX.matches(id)) return null
+        val name = lines.getOrNull(1)?.trim().orEmpty().take(60)
+        return id to name
     }
 
     override fun onDestroy() {
@@ -297,6 +319,10 @@ class SeniorNfcActivity : AppCompatActivity() {
         private const val NDEF_EXTERNAL_TYPE_FULL = "opencom.app:contact"
         private const val MAX_NDEF_SIZE = 4096
         private val ID_REGEX = Regex("^[0-9a-f]{40}$")
+        private val SELECT_OPENCOM_AID = byteArrayOf(
+            0x00, 0xA4.toByte(), 0x04, 0x00, 0x07,
+            0xF0.toByte(), 0x4F, 0x50, 0x43, 0x4F, 0x4D, 0x01
+        )
         private val SELECT_NDEF_AID = byteArrayOf(
             0x00, 0xA4.toByte(), 0x04, 0x00, 0x07,
             0xD2.toByte(), 0x76, 0x00, 0x00, 0x85.toByte(), 0x01, 0x01

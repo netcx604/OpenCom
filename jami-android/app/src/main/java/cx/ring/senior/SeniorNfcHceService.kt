@@ -14,11 +14,14 @@ import android.nfc.NdefRecord
 import android.nfc.cardemulation.HostApduService
 import android.os.Bundle
 import android.util.Log
+import java.io.ByteArrayOutputStream
 import kotlin.math.min
 
 /**
- * Emulates a tiny NDEF Type 4 Tag over NFC so another Android phone can read the OpenCom
- * contact (account id + display name) by simply holding the two phones together.
+ * Emulates both OpenCom's proprietary ISO-DEP AID and a tiny NDEF Type 4 Tag over NFC so
+ * another Android phone can read the OpenCom contact (account id + display name) by simply
+ * holding the two phones together. The proprietary AID is answered in one APDU and avoids
+ * vendor NFC stacks that intercept the standard NDEF AID (for example NXP T4T NFCEE).
  */
 class SeniorNfcHceService : HostApduService() {
     private var selectedFile = FILE_NONE
@@ -54,6 +57,13 @@ class SeniorNfcHceService : HostApduService() {
         if (lc <= 0 || apdu.size < 5 + lc) return sw(0x6700)
         val data = apdu.copyOfRange(5, 5 + lc)
         return when {
+            data.contentEquals(OPENCOM_AID) -> {
+                Log.i(TAG, "Selected OpenCom AID")
+                val payload = buildContactPayload() ?: return sw(0x6985)
+                Log.i(TAG, "Returning OpenCom NFC contact payload: ${payload.size} bytes")
+                selectedFile = FILE_NONE
+                payload + sw(0x9000)
+            }
             data.contentEquals(NDEF_APP_AID) -> {
                 Log.i(TAG, "Selected NDEF AID")
                 selectedFile = FILE_NONE
@@ -88,14 +98,34 @@ class SeniorNfcHceService : HostApduService() {
         return chunk + sw(0x9000)
     }
 
-    private fun buildNdefFile(): ByteArray {
+    private fun buildContactPayload(): ByteArray? {
         val id = SeniorSecureStore.getString(applicationContext, PREFS_NFC_CONTACT, KEY_ACCOUNT_ID)?.trim()?.lowercase().orEmpty()
         if (!ID_REGEX.matches(id)) {
             Log.w(TAG, "No valid NFC account id stored (length=${id.length})")
-            return ByteArray(2)
+            return null
         }
         val name = SeniorSecureStore.getString(applicationContext, PREFS_NFC_CONTACT, KEY_NAME)?.trim().orEmpty().take(60)
-        val payload = "$id\n$name".toByteArray(Charsets.UTF_8)
+        val idBytes = "$id\n".toByteArray(Charsets.UTF_8)
+        val nameBytes = truncateUtf8(name, MAX_CONTACT_PAYLOAD - idBytes.size)
+        return idBytes + nameBytes
+    }
+
+    private fun truncateUtf8(value: String, maxBytes: Int): ByteArray {
+        if (maxBytes <= 0) return ByteArray(0)
+        val out = ByteArrayOutputStream()
+        var index = 0
+        while (index < value.length) {
+            val codePoint = value.codePointAt(index)
+            val bytes = String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8)
+            if (out.size() + bytes.size > maxBytes) break
+            out.write(bytes)
+            index += Character.charCount(codePoint)
+        }
+        return out.toByteArray()
+    }
+
+    private fun buildNdefFile(): ByteArray {
+        val payload = buildContactPayload() ?: return ByteArray(2)
         return try {
             val record = NdefRecord.createExternal(NDEF_EXTERNAL_DOMAIN, NDEF_EXTERNAL_TYPE, payload)
             val message = NdefMessage(arrayOf(record)).toByteArray()
@@ -133,9 +163,13 @@ class SeniorNfcHceService : HostApduService() {
         private const val FILE_CC = 1
         private const val FILE_NDEF = 2
         private const val MAX_NDEF_SIZE = 1000
+        private const val MAX_CONTACT_PAYLOAD = 240
 
         private const val NDEF_EXTERNAL_DOMAIN = "opencom.app"
         private const val NDEF_EXTERNAL_TYPE = "contact"
+        private val OPENCOM_AID = byteArrayOf(
+            0xF0.toByte(), 0x4F, 0x50, 0x43, 0x4F, 0x4D, 0x01
+        )
         private val NDEF_APP_AID = byteArrayOf(
             0xD2.toByte(), 0x76, 0x00, 0x00, 0x85.toByte(), 0x01, 0x01
         )
