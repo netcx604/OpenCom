@@ -14,6 +14,7 @@ Basis: `/home/noah/Dokumente/App/Plan.txt` (Stand 26.12.2026)
 - **Hintergrund/Push:** Optionales FCM nur auf Geräten mit Google Play Services **und** vorhandener `google-services.json`; sonst dauerdienstlicher Foreground-Service-/Keepalive-Fallback wie bisher. Ohne `google-services.json` (per `.gitignore` ausgeschlossen, Vorlage `google-services.json.example`) läuft die App immer im FGS-Fallback. OEM-Erkennung nur für Akku-/Autostart-Hinweise.
 - **Aktuelle APKs:** `OpenCom-release-arm64.apk` / `OpenCom-release-arm64-526.apk`, SHA-256 `cba2e63f5f3f3b8e01bef4a576b7977bf7a78812190e5964de0a3916d47e2d30`; x86_64-Test `/tmp/opencode/OpenCom-526-x86_64-release.apk`, SHA-256 `f6781dbe9aaf29184441711e58d9b3017d9bed1de8bde2315828fd4022df9644`.
 - **Lokaler Commit:** `c67fa6e` (Version 526); Detailbericht: `TESTBERICHT-2027-01-01.txt`.
+- **GitHub:** `https://github.com/netcx604/OpenCom` (Branch `main`); dort liegen jetzt auch das OpenCom-`README.md` und die Doku unter `docs/` (`docs/OPENCOM.md`, Testberichte, Upstream-Jami-README).
 
 > Hinweis: Die folgenden Abschnitte sind chronologische Entwicklungsnotizen. Ältere Bezeichnungen (z. B. „Meine ID zeigen“, „Kontakte verwalten“, „Bereit“) und frühere „kein FCM“-Aussagen beschreiben den Stand ihrer jeweiligen Version; maßgeblich ist der aktuelle Stand oben sowie die Abschnitte zu Version 525 und 526 am Ende.
 
