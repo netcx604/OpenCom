@@ -2,7 +2,7 @@
 
 Basis: `/home/noah/Dokumente/App/Plan.txt` (Stand 26.12.2026)
 
-## Aktueller Stand (Version 527 / 20270101-05)
+## Aktueller Stand (Version 528 / 20270101-06)
 
 **Zweck:** Einfache Sprachkommunikation zwischen Oma und Opa im umgebauten VW Caddy (Rollstuhl-Einstieg über den Kofferraum), ohne dass der Anrufton über Android Auto läuft. Die App ist bewusst als sehr einfache Telefon-Oberfläche gebaut, nicht als allgemeine Jami-App.
 
@@ -11,9 +11,10 @@ Basis: `/home/noah/Dokumente/App/Plan.txt` (Stand 26.12.2026)
 - **Farben:** Blau = normale Aktion, Grün = Anruf/positiv, Rot = auflegen/ablehnen/löschen, Orange `#9A4D00` = Einrichtung/Aufmerksamkeit (kontrastreicher), Grau = zurück/abbrechen. „Hilfe“ ist orange umrandet in der Kopfzeile; „Hilfe holen“ im Hilfe-Bildschirm bleibt orange und fest unten.
 - **Hilfe:** Hilfe-Bildschirm `SeniorHelpActivity` mit Anleitungskarten; **„Ihr Hilfe-Kontakt“ steht als erste Karte oben**, „Hilfe holen“ sendet eine verschlüsselte Jami-Nachricht an den Hilfe-Kontakt und löst dort eine hochpriorisierte Benachrichtigung (`help_requests`) aus.
 - **Dialoge/Begriffe:** „Meine Nummer“ (Kurz-Nummer, QR-Code, Kopieren/Teilen, Name ändern), **„Helfer-Einstellungen“** für Sprache, Akku & Hintergrund, Gerät wechseln. Keine technischen „ID“-Bezeichnungen mehr in der Oberfläche (DE + EN angepasst).
+- **Große Systemschrift:** Die Senior-Activities begrenzen die effektive System-Schriftgröße auf max. 1,3× (die App bringt bereits sehr große Basisschrift mit). Alle Home-, Hilfe-, Anruf-, NFC-/QR-Buttons und Dialoge nutzen `wrap_content`/`minHeight` statt fester Höhen; Labels dürfen umbrechen. Auf Emulatoren mit Systemschrift 2,0× bleiben alle Texte lesbar und ungekürzt.
 - **Hintergrund/Push:** **FCM ist im Release-Build aktiv.** `jami-android/app/google-services.json` liegt lokal (per `.gitignore` nicht im Git) mit der zum öffentlichen Jami-Proxy passenden Firebase-Konfiguration (offizielles Jami-Projekt `gnu-ring`, Vorlage `google-services.json.example`). Auf Geräten mit Google Play Services wird ein echtes FCM-Token erzeugt und an den DHT-Proxy gemeldet; Push-Wakeups wecken die App aus dem Hintergrund (auch nach Prozess-Kill) und reaktivieren die Konten. Geräte ohne Google Play Services (z. B. Huawei ohne GMS) nutzen weiterhin den Foreground-Service-/Keepalive-Fallback; ebenso ein frischer Clone ohne `google-services.json`. OEM-Erkennung nur für Akku-/Autostart-Hinweise.
-- **Aktuelle APKs:** `OpenCom-release-arm64.apk` / `OpenCom-release-arm64-527.apk`, SHA-256 `39822bd811c8886665dff40f3bf249cb475d79d929a562c9b27e4925113b4fe9`; x86_64-Test `/tmp/opencode/OpenCom-527-x86_64-release.apk`, SHA-256 `3ede576e64e4ac326984c70e293cb27aa5187484a2c44e998899dde09d8585e3`.
-- **App-Commit:** `6d00f99` (Version 527); Detailbericht: `TESTBERICHT-2027-01-01.txt`.
+- **Aktuelle APKs:** `OpenCom-release-arm64.apk` / `OpenCom-release-arm64-528.apk`, SHA-256 `98affe3017af49bd843a55f46850c23e8c24d3edb9a34d34ed5e6aabc2dd2202`; x86_64-Test `/tmp/opencode/OpenCom-528-x86_64-release.apk`, SHA-256 `0e88be0f6bda8bc2ef6587f3bbed10f1f3dea0024fea9d28c03f9222084419dc`.
+- **App-Commit:** `0df619b` (Version 528); Detailbericht: `TESTBERICHT-2027-01-01.txt`.
 - **GitHub:** `https://github.com/netcx604/OpenCom` (Branch `main`); dort liegen jetzt auch das OpenCom-`README.md` und die Doku unter `docs/` (`docs/OPENCOM.md`, Testberichte, Upstream-Jami-README).
 
 > Hinweis: Die folgenden Abschnitte sind chronologische Entwicklungsnotizen. Ältere Bezeichnungen (z. B. „Meine ID zeigen“, „Kontakte verwalten“, „Bereit“) und frühere „kein FCM“-Aussagen beschreiben den Stand ihrer jeweiligen Version; maßgeblich ist der aktuelle Stand oben sowie die Abschnitte zu Version 525 und 526 am Ende.
@@ -679,3 +680,17 @@ Der zweite Versuch scheiterte im OpenDHT-Contrib-Build: Das systemweite CMake 4.
 - **Hinweis:** Die Firebase-Konfiguration ist absichtlich nicht im Git (`.gitignore`), da sie sonst beim Klonen/Bauen fehlt bzw. Secret-Scanner anschlagen kann; das fertige Release-APK enthält die Konfiguration. Die Firebase-Konfiguration gehört zum Jami-Projekt `gnu-ring`; bei einem eigenen Firebase-Projekt müsste auch das Push-Gateway des DHT-Proxys dazu passen.
 - **Tests:** 199 Unit-Tests, 196 grün, dieselben 3 bekannten Fehler (2× `ContactListShareActivityTest`, 1× `PortableSettingsBackupTest` Java-21-Umgebung).
 - **APKs:** VersionCode 527 / VersionName 20270101-05, v2-signiert. ARM64: `OpenCom-release-arm64.apk` / `OpenCom-release-arm64-527.apk`, SHA-256 `39822bd811c8886665dff40f3bf249cb475d79d929a562c9b27e4925113b4fe9`. x86_64-Test: `/tmp/opencode/OpenCom-527-x86_64-release.apk`, SHA-256 `3ede576e64e4ac326984c70e293cb27aa5187484a2c44e998899dde09d8585e3`.
+
+
+## Große Systemschrift / maximale Schriftgröße repariert (Version 528 / 20270101-06)
+
+- **Problem:** Bei Omas Handy war die Systemschrift auf „ganz groß“ (2,0×) gestellt. Die Senior-UI nutzt bereits große Basisschrift (18–36 sp); mit 2,0× wurden feste Button-Höhen und `maxLines=1` überschritten: „Anrufen“ in der Kontakt-Kachel, „Letzte Anrufe“/„Meine Nummer“ und Dialoge waren abgeschnitten bzw. kaum lesbar.
+- **Lösung 1 – Schrift-Skalierung begrenzen:** Neues `SeniorFontScale` kappt die effektive System-Schriftgröße in `SeniorHomeActivity`, `SeniorHelpActivity`, `SeniorNfcActivity`, `SeniorQrScanActivity` und (im Senior-Modus) `CallActivity` auf maximal **1,3×**. Die App bleibt damit auch bei Systemschrift 2,0× deutlich größer als Standard, ohne zu zerreißen.
+- **Lösung 2 – flexible Layouts:** Alle festen Button-Höhen in Startbildschirm, Hilfe, Anruf, NFC-/QR-Screens und Dialogen wurden auf `wrap_content` + `minHeight` umgestellt; „Letzte Anrufe“/„Meine Nummer“ dürfen jetzt zweizeilig umbrechen, Kontakt-Kacheln wachsen mit dem Text, NFC-Inhalt ist scrollbar. Speisen bleiben scrollbar.
+- **Tests (Emulatoren x86_64, Systemschrift `font_scale=2.0`):**
+  - Pixel_10 (1080×2424) und nudgebox_api35 (320×640): Startbildschirm mit „OpenCom“/„Hilfe“, Status „Anrufe möglich“, oranger Berechtigungsbutton, Kontakt-Kachel „Oma/Enkel – Anrufen“, „Kontakte bearbeiten“ und „Letzte Anrufe | Meine Nummer“ vollständig lesbar, nichts abgeschnitten; auf 320 px bricht „Meine Nummer“ sauber zweizeilig um.
+  - Hilfe-Bildschirm: „Ihr Hilfe-Kontakt“-Karte, „Hilfe holen“ und „Zurück“ vollständig sichtbar (Karteninhalt scrollt).
+  - Dialog „Meine Nummer“: Titel, QR-Code, Erklärung, Name und Kurz-Nummer lesbar; restlicher Inhalt per Scroll erreichbar.
+  - Anrufansicht (eingehend und ausgehend) auf beiden Emulatoren: Status, Name, „Annehmen“/„Ablehnen“/„Auflegen“ vollständig sichtbar.
+  - Unit-Tests: 199 Tests, 196 grün, dieselben 3 bekannten Fehler (2× `ContactListShareActivityTest`, 1× `PortableSettingsBackupTest` Java-21-Umgebung).
+- **APKs:** VersionCode 528 / VersionName 20270101-06, v2-signiert, inkl. FCM-Konfiguration. ARM64: `OpenCom-release-arm64.apk` / `OpenCom-release-arm64-528.apk`, SHA-256 `98affe3017af49bd843a55f46850c23e8c24d3edb9a34d34ed5e6aabc2dd2202`. x86_64-Test: `/tmp/opencode/OpenCom-528-x86_64-release.apk`, SHA-256 `0e88be0f6bda8bc2ef6587f3bbed10f1f3dea0024fea9d28c03f9222084419dc`.

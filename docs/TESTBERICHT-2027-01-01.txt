@@ -374,3 +374,38 @@ APKs:
   SHA-256 39822bd811c8886665dff40f3bf249cb475d79d929a562c9b27e4925113b4fe9
 - /tmp/opencode/OpenCom-527-x86_64-release.apk:
   SHA-256 3ede576e64e4ac326984c70e293cb27aa5187484a2c44e998899dde09d8585e3
+
+
+================================================================================
+NACHTRAG: Version 528 / 20270101-06 – Große Systemschrift (font_scale 2.0)
+================================================================================
+Problem:
+- Auf einem Gerät mit Systemschrift "ganz groß" (font_scale 2.0) wurden in der
+  Senior-UI Labels abgeschnitten (Kontakt-Kachel "Anrufen", "Letzte Anrufe",
+  "Meine Nummer", Dialoge), weil feste Button-Höhen und maxLines=1 mit der
+  bereits großen Basisschrift (18-36sp) kollidierten.
+
+Änderungen:
+- Neues SeniorFontScale kappt die effektive System-Schriftgröße in allen
+  Senior-Activities (Home, Hilfe, NFC, QR, CallActivity im Senior-Modus) auf
+  maximal 1,3x.
+- Feste Button-Höhen in activity_senior_home, activity_senior_qr_scan,
+  frag_call_senior und den programmatischen Home-Buttons auf wrap_content +
+  minHeight umgestellt; "Letzte Anrufe"/"Meine Nummer" dürfen zweizeilig
+  umbrechen; Kontakt-Kacheln wachsen mit; NFC-Inhalt scrollbar.
+
+Tests (x86_64-Emulatoren, Systemschrift font_scale=2.0):
+- Pixel_10 (1080x2424) und nudgebox_api35 (320x640): Startbildschirm,
+  Kopfzeile, Berechtigungsbutton, Kontakt-Kachel, Fußbereich vollständig lesbar;
+  auf 320 px "Meine Nummer" zweizeilig, nichts abgeschnitten.
+- Hilfe-Bildschirm, "Meine Nummer"-Dialog (scrollbar), Anrufansicht eingehend
+  und ausgehend auf beiden Emulatoren vollständig lesbar.
+- Unit-Tests: 199 Tests, 196 grün, 3 bekannte Fehler (2x ContactListShareActivityTest,
+  1x PortableSettingsBackupTest Java-21-Umgebung).
+
+APKs:
+- VersionCode 528 / VersionName 20270101-06, v2-signiert, inkl. FCM-Konfiguration.
+- OpenCom-release-arm64.apk / OpenCom-release-arm64-528.apk:
+  SHA-256 98affe3017af49bd843a55f46850c23e8c24d3edb9a34d34ed5e6aabc2dd2202
+- /tmp/opencode/OpenCom-528-x86_64-release.apk:
+  SHA-256 0e88be0f6bda8bc2ef6587f3bbed10f1f3dea0024fea9d28c03f9222084419dc
