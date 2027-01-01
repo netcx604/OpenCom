@@ -63,6 +63,10 @@ class SeniorHelpActivity : AppCompatActivity() {
     private var helperButton: MaterialButton? = null
     private var sendingHelp = false
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(SeniorFontScale.wrap(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!BuildConfig.SENIOR_MODE) {

@@ -8,6 +8,7 @@
  */
 package cx.ring.senior
 
+import android.content.Context
 import android.content.Intent
 import android.nfc.NdefMessage
 import android.nfc.NdefRecord
@@ -45,6 +46,10 @@ class SeniorNfcActivity : AppCompatActivity() {
 
     private val readerCallback = NfcAdapter.ReaderCallback { tag ->
         if (!finishedResult.get()) handleTag(tag)
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(SeniorFontScale.wrap(newBase))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

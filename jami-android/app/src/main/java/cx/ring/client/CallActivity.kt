@@ -31,7 +31,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import android.content.Context
 import cx.ring.BuildConfig
+import cx.ring.senior.SeniorFontScale
 import cx.ring.R
 import cx.ring.application.JamiApplication
 import cx.ring.fragments.CallFragment
@@ -50,6 +52,12 @@ class CallActivity : AppCompatActivity() {
     private var handler: Handler? = null
     private var currentOrientation = 1
     private var isFullscreen = false
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(
+            if (BuildConfig.SENIOR_MODE) SeniorFontScale.wrap(newBase) else newBase
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

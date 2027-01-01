@@ -214,9 +214,12 @@
     <com.google.android.material.button.MaterialButton
         android:id="@+id/senior_end_ok"
         android:layout_width="match_parent"
-        android:layout_height="@dimen/senior_call_ok_height"
+        android:layout_height="wrap_content"
         android:insetTop="0dp"
         android:insetBottom="0dp"
+        android:minHeight="@dimen/senior_call_ok_height"
+        android:paddingTop="14dp"
+        android:paddingBottom="14dp"
         android:text="@string/senior_ok"
         android:textAllCaps="false"
         android:textColor="@android:color/white"

@@ -46,7 +46,10 @@
     <com.google.android.material.button.MaterialButton
         android:id="@+id/senior_qr_grant_camera"
         android:layout_width="match_parent"
-        android:layout_height="76dp"
+        android:layout_height="wrap_content"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
+        android:minHeight="76dp"
         android:layout_marginTop="8dp"
         android:insetTop="0dp"
         android:insetBottom="0dp"
@@ -61,7 +64,10 @@
     <com.google.android.material.button.MaterialButton
         android:id="@+id/senior_qr_cancel"
         android:layout_width="match_parent"
-        android:layout_height="72dp"
+        android:layout_height="wrap_content"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
+        android:minHeight="72dp"
         android:layout_marginTop="8dp"
         android:insetTop="0dp"
         android:insetBottom="0dp"

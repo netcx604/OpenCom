@@ -9,6 +9,7 @@
 package cx.ring.senior
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -62,6 +63,10 @@ class SeniorQrScanActivity : AppCompatActivity() {
         }
 
         override fun possibleResultPoints(resultPoints: List<com.google.zxing.ResultPoint>) {}
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(SeniorFontScale.wrap(newBase))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

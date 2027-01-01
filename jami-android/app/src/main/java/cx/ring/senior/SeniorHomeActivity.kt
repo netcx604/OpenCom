@@ -218,6 +218,10 @@ class SeniorHomeActivity : AppCompatActivity() {
             )
         }
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(SeniorFontScale.wrap(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!BuildConfig.SENIOR_MODE) {
@@ -413,36 +417,38 @@ class SeniorHomeActivity : AppCompatActivity() {
         b.seniorCallHistory.textSize = 18f
         b.seniorShowId.textSize = 18f
         b.seniorHelp.textSize = 20f
-        b.seniorCallHistory.maxLines = 1
-        b.seniorShowId.maxLines = 1
+        b.seniorCallHistory.maxLines = 2
+        b.seniorShowId.maxLines = 2
         b.seniorHelp.maxLines = 1
-        b.seniorCallHistory.setPadding(dp(8), 0, dp(8), 0)
-        b.seniorShowId.setPadding(dp(8), 0, dp(8), 0)
-        b.seniorHelp.setPadding(dp(10), 0, dp(10), 0)
+        b.seniorCallHistory.setPadding(dp(8), dp(2), dp(8), dp(2))
+        b.seniorShowId.setPadding(dp(8), dp(2), dp(8), dp(2))
+        b.seniorHelp.setPadding(dp(10), dp(4), dp(10), dp(4))
         b.seniorAddContact.cornerRadius = dp(18)
         b.seniorGroupCall.cornerRadius = dp(16)
         b.seniorRemoveContact.cornerRadius = dp(16)
         b.seniorCallHistory.cornerRadius = dp(16)
         b.seniorShowId.cornerRadius = dp(16)
         b.seniorHelp.cornerRadius = dp(18)
+        b.seniorHelp.minimumHeight = dp(52)
         b.seniorHelp.layoutParams?.let { lp ->
-            lp.height = dp(52)
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
             b.seniorHelp.layoutParams = lp
         }
-        fun setButtonHeight(v: View, heightDp: Int, topMarginDp: Int) {
+        fun setButtonMinHeight(v: View, heightDp: Int, topMarginDp: Int) {
             val lp = v.layoutParams as? LinearLayout.LayoutParams ?: return
-            lp.height = dp(heightDp)
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
             lp.topMargin = dp(topMarginDp)
             v.layoutParams = lp
+            if (v is MaterialButton) v.minimumHeight = dp(heightDp)
         }
-        setButtonHeight(b.seniorNameButton, 60, 4)
-        setButtonHeight(b.seniorNotificationButton, 60, 4)
-        setButtonHeight(b.seniorRetryButton, 60, 4)
-        setButtonHeight(b.seniorAddContact, 64, 0)
-        setButtonHeight(b.seniorGroupCall, 48, 4)
-        setButtonHeight(b.seniorRemoveContact, 48, 4)
-        setButtonHeight(b.seniorCallHistory, 48, 0)
-        setButtonHeight(b.seniorShowId, 48, 0)
+        setButtonMinHeight(b.seniorNameButton, 60, 4)
+        setButtonMinHeight(b.seniorNotificationButton, 60, 4)
+        setButtonMinHeight(b.seniorRetryButton, 60, 4)
+        setButtonMinHeight(b.seniorAddContact, 64, 0)
+        setButtonMinHeight(b.seniorGroupCall, 48, 4)
+        setButtonMinHeight(b.seniorRemoveContact, 48, 4)
+        setButtonMinHeight(b.seniorCallHistory, 48, 0)
+        setButtonMinHeight(b.seniorShowId, 48, 0)
         (b.seniorCallHistory.parent as? View)?.let { row ->
             val rowLp = row.layoutParams as? LinearLayout.LayoutParams ?: return@let
             rowLp.topMargin = dp(4)
@@ -1277,12 +1283,12 @@ class SeniorHomeActivity : AppCompatActivity() {
         button.setOnClickListener { confirmCallContact(account, contact) }
         button.layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            if (compactHomeLayout) dp(64) else ViewGroup.LayoutParams.WRAP_CONTENT
+            ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(if (compactHomeLayout) 8 else 16) }
         if (compactHomeLayout) {
             button.minHeight = dp(64)
             button.textSize = 22f
-            button.setPadding(dp(16), dp(4), dp(16), dp(4))
+            button.setPadding(dp(16), dp(6), dp(16), dp(6))
             button.iconSize = dp(28)
             button.iconPadding = dp(10)
             button.cornerRadius = dp(18)
