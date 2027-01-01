@@ -219,4 +219,21 @@
     <string name="senior_group_call_max">Maximum %1$d people per group call.</string>
     <string name="senior_group_call_with">Group: %1$s</string>
     <string name="senior_group_call_more">+%1$d</string>
+    <string name="senior_battery_optimization_button">Turn off battery optimization</string>
+    <string name="senior_fullscreen_intent_button">Allow calls on lock screen</string>
+    <string name="senior_background_button">Allow background</string>
+    <string name="senior_background_settings">Battery &amp; background</string>
+    <string name="senior_background_dialog_title">Allow calls in background</string>
+    <string name="senior_background_battery_ok">Battery optimization: off (good)</string>
+    <string name="senior_background_battery_bad">Battery optimization: still active</string>
+    <string name="senior_background_fullscreen_ok">Calls on lock screen: allowed</string>
+    <string name="senior_background_fullscreen_bad">Calls on lock screen: not allowed</string>
+    <string name="senior_background_dialog_message_miui">To receive calls and contact requests even after hours in the background, three settings are required on Xiaomi/Redmi phones:\n\n1. Allow auto-start for OpenCom.\n2. Turn off battery optimization for OpenCom (Battery: No restrictions).\n3. In the recent-apps view, tap OpenCom and lock it with the padlock symbol.\n\nA helper should set this up once.</string>
+    <string name="senior_background_dialog_message_huawei">To receive calls and contact requests even after hours in the background, three settings are required on Huawei/Honor phones:\n\n1. App launch: set OpenCom to “Manage manually” and allow auto-launch, secondary launch and “Run in background”.\n2. Turn off battery optimization for OpenCom.\n3. In the recent-apps view, lock OpenCom with the padlock symbol (if available).\n\nA helper should set this up once.</string>
+    <string name="senior_background_dialog_message_other">To receive calls and contact requests even after hours in the background:\n\n1. Turn off battery optimization for OpenCom.\n2. If available: allow auto-start and background activity in the phone settings.\n3. Allow calls on the lock screen.</string>
+    <string name="senior_background_open_battery">Open battery settings</string>
+    <string name="senior_background_open_autostart">Allow auto-start</string>
+    <string name="senior_background_open_app_start">Allow app launch</string>
+    <string name="senior_background_done">Done</string>
+    <string name="senior_background_later">Later</string>
 </resources>

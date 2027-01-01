@@ -150,6 +150,10 @@ PresenceManager::refresh()
 {
     std::lock_guard lock(mutex_);
     for (auto& [h, buddy] : trackedBuddies_) {
+        // Cancel the previous listener before arming a new one; simply dropping
+        // the token used to leak listeners and duplicate presence callbacks.
+        if (dht_ && dht_->isRunning() && buddy.listenToken.valid())
+            dht_->cancelListen(h, buddy.listenToken);
         buddy.listenToken = {};
         buddy.deviceValues.clear();
         trackPresence(h, buddy);
@@ -243,7 +247,8 @@ PresenceManager::trackPresence(const dht::InfoHash& h, TrackedBuddy& buddy)
             }
             return true;
         },
-        dht::getFilterSet<DeviceAnnouncement>());
+        dht::getFilterSet<DeviceAnnouncement>())
+        .share();
 }
 
 void

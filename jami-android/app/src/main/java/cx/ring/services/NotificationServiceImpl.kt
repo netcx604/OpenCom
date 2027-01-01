@@ -832,6 +832,12 @@ class NotificationServiceImpl(
             mContactService.getLoadedConversation(request)
                 .observeOn(Schedulers.computation())
                 .subscribe({ vm ->
+                    // The request may have been accepted/declined while the profile was loading.
+                    // Do not resurrect a stale notification after it was cancelled.
+                    if (account.getPending().isEmpty()) {
+                        notificationManager.cancel(notificationId)
+                        return@subscribe
+                    }
                     mPreferencesService.saveRequestPreferences(account.accountId, contactKey)
                     val info = ConversationPath.toUri(account.accountId, request.uri)
                     val builder = getRequestNotificationBuilder()
@@ -859,6 +865,11 @@ class NotificationServiceImpl(
                     }
                     getContactPicture(request)?.let { pic -> builder.setLargeIcon(pic) }
                     notificationManager.notify(notificationId, builder.build())
+                    // Guard against a pending transition that emptied the request list right
+                    // after the check above.
+                    if (account.getPending().isEmpty()) {
+                        notificationManager.cancel(notificationId)
+                    }
                 }) { e: Throwable -> Log.w(TAG, "error showing notification", e) }
         } else {
             val builder = getRequestNotificationBuilder()
@@ -1073,6 +1084,9 @@ class NotificationServiceImpl(
 
     override val serviceNotification: Any
         get() {
+            // Ensure channels exist before startForeground is called (important on
+            // START_STICKY/keepalive restarts where no Activity pre-initialized them).
+            registerNotificationChannels(mContext, notificationManager)
             val intentHome = Intent(Intent.ACTION_VIEW)
                 .setClass(mContext, HomeActivity::class.java)
                 .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

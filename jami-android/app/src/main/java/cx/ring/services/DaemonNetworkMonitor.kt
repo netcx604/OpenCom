@@ -159,6 +159,24 @@ internal class DaemonNetworkMonitor(
         }
     }
 
+    /**
+     * Called by the periodic keepalive safety net. Re-checks connectivity, re-activates the
+     * accounts if necessary and asks the daemon to refresh its DHT proxy listeners even when
+     * Android did not deliver a network callback (common after Doze or OEM freezing).
+     */
+    fun refreshNow() {
+        if (!receiverRegistered) return
+        if (calls.hasActiveCalls()) {
+            // Never trigger SIP/ICE/UPnP interface refreshes just because the periodic
+            // watchdog fired while a call is active; the media watchdog handles real
+            // network stalls during calls.
+            Log.i(TAG, "Periodic connectivity refresh skipped during active call")
+            return
+        }
+        Log.i(TAG, "Periodic connectivity refresh")
+        updateConnectivityState()
+    }
+
     fun stop() {
         if (receiverRegistered) {
             context.unregisterReceiver(receiver)

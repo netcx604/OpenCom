@@ -109,7 +109,7 @@ private:
         // so that the expiry of a single (e.g. superseded) announcement does not mark
         // the device offline while another announcement is still alive on the DHT.
         std::map<dht::PkId, std::set<dht::Value::Id>> deviceValues;
-        std::future<size_t> listenToken;
+        std::shared_future<size_t> listenToken;
         int refCount {0};
 
         TrackedBuddy(dht::InfoHash h)

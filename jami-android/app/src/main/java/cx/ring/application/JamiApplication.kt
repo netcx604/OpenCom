@@ -42,6 +42,7 @@ import cx.ring.backup.PortableSettingsBackup
 import cx.ring.service.ConnectionService
 import cx.ring.R
 import cx.ring.service.DRingService
+import cx.ring.service.DaemonKeepAlive
 import cx.ring.service.JamiJobService
 import cx.ring.service.PeerTunnelForegroundService
 import cx.ring.linkpreview.LinkPreview
@@ -136,7 +137,11 @@ abstract class JamiApplication : Application() {
     internal open val isDaemonRunning: Boolean
         get() = ::daemon.isInitialized && daemon.isStarted
 
-    private val appInForeground = BehaviorSubject.createDefault(true)
+    // Start as background. A process can be (re)started by the daemon foreground service,
+    // BootReceiver, JobScheduler or the keepalive alarm without any Activity being visible.
+    // Defaulting to true here made NotificationServiceImpl believe the app was in the
+    // foreground after such a restart, suppressing incoming-call notifications/full-screen UI.
+    private val appInForeground = BehaviorSubject.createDefault(false)
     val isAppInForeground: Boolean
         get() = appInForeground.value == true
 
@@ -253,7 +258,55 @@ abstract class JamiApplication : Application() {
                 )
             }
             networkMonitor.start()
+            DaemonKeepAlive.schedule(this)
         }
+    }
+
+    /**
+     * Periodic safety net from [cx.ring.service.DaemonKeepAliveReceiver]: make sure the daemon
+     * foreground service is alive and force the native connectivity refresh so a silently
+     * dropped DHT proxy stream is re-established without waiting for a network callback.
+     */
+    fun ensureBackgroundRuntime(source: String) {
+        if (Looper.myLooper() != mainLooper) {
+            Handler(mainLooper).post { ensureBackgroundRuntime(source) }
+            return
+        }
+        if (JamiBackupAgent.isActive) return
+        Log.i(TAG, "Background runtime check ($source): ready=$isRuntimeReady " +
+            "daemon=${::daemon.isInitialized && daemon.isStarted} " +
+            "service=${DRingService.isRunning} foreground=${DRingService.isForeground}")
+        if (!bootstrapDaemon(deferUntilAfterBackup = false)) {
+            DaemonKeepAlive.schedule(this)
+            return
+        }
+        val persistent = try {
+            mPreferencesService.settings.enablePermanentService
+        } catch (e: Exception) {
+            BuildConfig.SENIOR_MODE
+        }
+        if (persistent && (!DRingService.isRunning || !DRingService.isForeground)) {
+            try {
+                ContextCompat.startForegroundService(this, Intent(this, DRingService::class.java))
+            } catch (e: Exception) {
+                // Android 12+ blocks background FGS starts unless the app is exempt
+                // (battery-optimization whitelist / OEM autostart). The UI guides the user there.
+                Log.w(TAG, "Keepalive: cannot start daemon foreground service", e)
+            }
+        }
+        val monitorWasReady = isRuntimeReady && ::networkMonitor.isInitialized
+        if (::networkMonitor.isInitialized) {
+            networkMonitor.refreshNow()
+        } else {
+            startNetworkMonitoring()
+        }
+        if (!monitorWasReady) {
+            // The daemon starts asynchronously; retry once after it had time to come up.
+            Handler(mainLooper).postDelayed({
+                if (::networkMonitor.isInitialized && isDaemonRunning) networkMonitor.refreshNow()
+            }, 3_000L)
+        }
+        DaemonKeepAlive.schedule(this)
     }
 
     internal fun resumeAfterBackup() {

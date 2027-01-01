@@ -1,19 +1,467 @@
---- a/src/dht_proxy_client.cpp	2026-12-29 13:30:00.471483994 +0100
-+++ b/src/dht_proxy_client.cpp	2026-12-29 13:32:57.816091284 +0100
-@@ -1116,6 +1116,7 @@
+--- a/src/dht_proxy_client.cpp
++++ b/src/dht_proxy_client.cpp
+@@ -21,6 +21,9 @@
+ {
+     std::atomic_bool ok {true};
+     std::atomic_bool stop {false};
++    // Incremented for every new listen request so late callbacks from a cancelled
++    // stream cannot corrupt or re-trigger the replacement request.
++    std::atomic<uint64_t> generation {0};
+ };
+ 
+ struct DhtProxyClient::Listener
+@@ -60,6 +63,10 @@
+     std::map<size_t, Listener> listeners {};
+     std::map<Value::Id, PermanentPut> puts {};
+     std::set<Sp<Value>> pendingPuts {};
++    // Completion callbacks for pending permanent puts. They are kept until a retry
++    // succeeds so a transient failure during cold start cannot permanently prevent
++    // the account identity/listeners from being announced.
++    std::map<Sp<Value>, DoneCallback> pendingPutCallbacks {};
+ };
+ 
+ struct LineSplit
+@@ -172,6 +179,16 @@
+ }
+ 
+ void
++DhtProxyClient::scheduleProxyConfirmation(std::chrono::seconds delay)
++{
++    if (isDestroying_ || !nextProxyConfirmationTimer_)
++        return;
++    nextProxyConfirmationTimer_->expires_at(std::chrono::steady_clock::now() + delay);
++    nextProxyConfirmationTimer_->async_wait(
++        std::bind(&DhtProxyClient::handleProxyConfirm, this, std::placeholders::_1));
++}
++
++void
+ DhtProxyClient::handleProxyConfirm(const asio::error_code& ec)
+ {
+     if (ec == asio::error::operation_aborted)
+@@ -249,8 +266,10 @@
+             auto l = s.second.listeners.find(token);
+             if (l == s.second.listeners.end())
+                 return;
+-            l->second.opstate->stop.store(true);
+-            l->second.request->cancel();
++            if (l->second.opstate)
++                l->second.opstate->stop.store(true);
++            if (l->second.request)
++                l->second.request->cancel();
+             // implicit request.reset()
+             s.second.listeners.erase(token);
+         });
+@@ -329,6 +348,8 @@
+     try {
+         auto request = buildRequest("/key/" + key.toString());
+         auto reqid = request->id();
++        // Bound both normal responses and stalled proxy/DHT lookups (used to hang forever).
++        request->timeout(std::chrono::seconds(15));
+         // request->set_connection_type(restinio::http_connection_header_t::keep_alive);
+         request->set_method(restinio::http_method_get());
+         setHeaderFields(*request);
+@@ -375,11 +396,15 @@
              }
          });
-         request->add_on_done_callback([this, opstate, reqid](const http::Response& response) {
+         request->add_on_done_callback([this, reqid, opstate, donecb, key](const http::Response& response) {
++            if (not isDestroying_) {
++                std::lock_guard l(requestLock_);
++                requests_.erase(reqid);
++            }
+             if (response.status_code != 200) {
+                 if (logger_)
+                     logger_->error("[proxy:client] [get {}] failed with code={}", key.to_view(), response.status_code);
+                 opstate->ok.store(false);
+-                if (not response.aborted and response.status_code == 0)
++                if (not isDestroying_ and response.status_code == 0)
+                     opFailed();
+             }
+             if (donecb) {
+@@ -392,10 +417,6 @@
+                 }
+                 loopSignal_();
+             }
+-            if (not isDestroying_) {
+-                std::lock_guard l(requestLock_);
+-                requests_.erase(reqid);
+-            }
+         });
+         {
+             std::lock_guard l(requestLock_);
+@@ -405,6 +426,16 @@
+     } catch (const std::exception& e) {
+         if (logger_)
+             logger_->error("[proxy:client] [get {}] error: {}", key.to_view(), e.what());
++        if (not isDestroying_) {
++            opFailed();
++            if (donecb) {
++                {
++                    std::lock_guard lock(lockCallbacks_);
++                    callbacks_.emplace_back([donecb]() { donecb(false, {}); });
++                }
++                loopSignal_();
++            }
++        }
+     }
+ }
+ 
+@@ -426,8 +457,8 @@
+         auto& search = searches_[key];
+         if (val->id) {
+             auto id = val->id;
+-            auto refreshPutTimer = std::make_unique<asio::system_timer>(httpContext_,
+-                                                                        proxy::OP_TIMEOUT - proxy::OP_MARGIN);
++            auto refreshPutTimer = std::make_unique<asio::system_timer>(httpContext_);
++            refreshPutTimer->expires_after(proxy::OP_TIMEOUT - proxy::OP_MARGIN);
+             refreshPutTimer->async_wait(
+                 std::bind(&DhtProxyClient::handleRefreshPut, this, std::placeholders::_1, key, id));
+             search.puts.erase(id);
+@@ -436,18 +467,30 @@
+                                 std::forward_as_tuple(val, std::move(refreshPutTimer), ok));
+         } else {
+             search.pendingPuts.emplace(val);
++            if (cb)
++                search.pendingPutCallbacks[val] = cb;
+         }
+     }
+     doPut(
+         key,
+         val,
+-        [this, cb, ok](bool result) {
++        [this, cb, ok, key, val, permanent](bool result) {
+             if (ok)
+                 *ok = result;
+             if (cb) {
+-                std::lock_guard lock(lockCallbacks_);
+-                callbacks_.emplace_back([cb, result]() { cb(result, {}); });
+-            }
++                if (permanent and result) {
++                    std::lock_guard lock(searchLock_);
++                    auto search = searches_.find(key);
++                    if (search != searches_.end())
++                        search->second.pendingPutCallbacks.erase(val);
++                }
++                {
++                    std::lock_guard lock(lockCallbacks_);
++                    callbacks_.emplace_back([cb, result]() { cb(result, {}); });
++                }
++            }
++            if (permanent and not result and not isDestroying_)
++                scheduleListenerRestart(std::chrono::seconds(5));
+             loopSignal_();
+         },
+         created,
+@@ -466,17 +509,46 @@
+     }
+     if (logger_)
+         logger_->debug("[proxy:client] [put] [refresh {}]", key.to_view());
+-    std::lock_guard lock(searchLock_);
+-    auto search = searches_.find(key);
+-    if (search != searches_.end()) {
++    Sp<Value> value;
++    Sp<std::atomic_bool> ok;
++    {
++        std::lock_guard lock(searchLock_);
++        auto search = searches_.find(key);
++        if (search == searches_.end())
++            return;
+         auto p = search->second.puts.find(id);
+-        if (p != search->second.puts.end()) {
+-            doPut(key, p->second.value, [ok = p->second.ok](bool result) { *ok = result; }, time_point::max(), true);
+-            p->second.refreshPutTimer->expires_after(proxy::OP_TIMEOUT - proxy::OP_MARGIN);
++        if (p == search->second.puts.end())
++            return;
++        value = p->second.value;
++        ok = p->second.ok;
++        if (!p->second.refreshPutTimer)
++            p->second.refreshPutTimer = std::make_unique<asio::system_timer>(httpContext_);
++        p->second.refreshPutTimer->expires_after(proxy::OP_TIMEOUT - proxy::OP_MARGIN);
++        p->second.refreshPutTimer->async_wait(
++            std::bind(&DhtProxyClient::handleRefreshPut, this, std::placeholders::_1, key, id));
++    }
++    doPut(
++        key,
++        value,
++        [this, key, id, ok](bool result) {
++            *ok = result;
++            if (result)
++                return;
++            // A failed refresh used to wait another 16 hours before retrying.
++            // Retry promptly and let regular connectivity recovery also refresh.
++            std::lock_guard lock(searchLock_);
++            auto search = searches_.find(key);
++            if (search == searches_.end())
++                return;
++            auto p = search->second.puts.find(id);
++            if (p == search->second.puts.end() or !p->second.refreshPutTimer)
++                return;
++            p->second.refreshPutTimer->expires_after(std::chrono::seconds(60));
+             p->second.refreshPutTimer->async_wait(
+                 std::bind(&DhtProxyClient::handleRefreshPut, this, std::placeholders::_1, key, id));
+-        }
+-    }
++        },
++        time_point::max(),
++        true);
+ }
+ 
+ std::shared_ptr<http::Request>
+@@ -506,6 +578,7 @@
+     try {
+         auto request = buildRequest("/key/" + key.toString());
+         auto reqid = request->id();
++        request->timeout(std::chrono::seconds(15));
+         request->set_method(restinio::http_method_post());
+         setHeaderFields(*request);
+ 
+@@ -525,6 +598,10 @@
+         }
+         request->set_body(Json::writeString(jsonBuilder_, json));
+         request->add_on_done_callback([this, reqid, cb, val, key, permanent](const http::Response& response) {
++            if (not isDestroying_) {
++                std::lock_guard l(requestLock_);
++                requests_.erase(reqid);
++            }
+             bool ok = response.status_code == 200;
+             if (ok) {
+                 if (val->id == Value::INVALID_ID) {
+@@ -535,25 +612,31 @@
+                                            &parsedValue,
+                                            &err)) {
+                         auto id = dht::Value(parsedValue).id;
+-                        val->id = id;
+-                        if (permanent) {
+-                            std::lock_guard lock(searchLock_);
+-                            auto& search = searches_[key];
+-                            auto it = search.pendingPuts.find(val);
+-                            if (it != search.pendingPuts.end()) {
+-                                auto sok = std::make_shared<std::atomic_bool>(ok);
+-                                auto refreshPutTimer = std::make_unique<asio::system_timer>(httpContext_,
+-                                                                                            proxy::OP_TIMEOUT
+-                                                                                                - proxy::OP_MARGIN);
+-                                refreshPutTimer->async_wait(
+-                                    std::bind(&DhtProxyClient::handleRefreshPut, this, std::placeholders::_1, key, id));
+-                                search.puts.emplace(std::piecewise_construct,
+-                                                    std::forward_as_tuple(id),
+-                                                    std::forward_as_tuple(val, std::move(refreshPutTimer), sok));
+-                                search.pendingPuts.erase(it);
++                        if (id == Value::INVALID_ID) {
++                            ok = false;
++                            if (logger_)
++                                logger_->error("[proxy:client] [put] server returned invalid value id");
++                        } else {
++                            val->id = id;
++                            if (permanent) {
++                                std::lock_guard lock(searchLock_);
++                                auto& search = searches_[key];
++                                auto it = search.pendingPuts.find(val);
++                                if (it != search.pendingPuts.end()) {
++                                    auto sok = std::make_shared<std::atomic_bool>(ok);
++                                    auto refreshPutTimer = std::make_unique<asio::system_timer>(httpContext_);
++                                    refreshPutTimer->expires_after(proxy::OP_TIMEOUT - proxy::OP_MARGIN);
++                                    refreshPutTimer->async_wait(
++                                        std::bind(&DhtProxyClient::handleRefreshPut, this, std::placeholders::_1, key, id));
++                                    search.puts.emplace(std::piecewise_construct,
++                                                        std::forward_as_tuple(id),
++                                                        std::forward_as_tuple(val, std::move(refreshPutTimer), sok));
++                                    search.pendingPuts.erase(it);
++                                }
+                             }
+                         }
+                     } else {
++                        ok = false;
+                         if (logger_)
+                             logger_->error("[proxy:client] [put] failed to parse value from server: {}", err);
+                     }
+@@ -561,15 +644,11 @@
+             } else {
+                 if (logger_)
+                     logger_->error("[proxy:client] [put] failed with code={:d}", response.status_code);
+-                if (not response.aborted and response.status_code == 0)
+-                    opFailed();
+-            }
++            }
++            if (not isDestroying_ and response.status_code == 0)
++                opFailed();
+             if (cb)
+                 cb(ok);
+-            if (not isDestroying_) {
+-                std::lock_guard l(requestLock_);
+-                requests_.erase(reqid);
+-            }
+         });
+         {
+             std::lock_guard l(requestLock_);
+@@ -579,7 +658,10 @@
+     } catch (const std::exception& e) {
+         if (logger_)
+             logger_->error("[proxy:client] [put {}] error: {}", key, e.what());
+-        opFailed();
++        if (not isDestroying_)
++            opFailed();
++        if (cb)
++            cb(false);
+     }
+ }
+ 
+@@ -589,6 +671,7 @@
+ std::vector<Sp<Value>>
+ DhtProxyClient::getPut(const InfoHash& key) const
+ {
++    std::lock_guard lock(searchLock_);
+     std::vector<Sp<Value>> ret;
+     auto search = searches_.find(key);
+     if (search != searches_.end()) {
+@@ -605,6 +688,7 @@
+ Sp<Value>
+ DhtProxyClient::getPut(const InfoHash& key, const Value::Id& id) const
+ {
++    std::lock_guard lock(searchLock_);
+     auto search = searches_.find(key);
+     if (search == searches_.end())
+         return {};
+@@ -621,6 +705,7 @@
+ bool
+ DhtProxyClient::cancelPut(const InfoHash& key, const Value::Id& id)
+ {
++    std::lock_guard lock(searchLock_);
+     auto search = searches_.find(key);
+     if (search == searches_.end())
+         return false;
+@@ -670,10 +755,15 @@
+         auto request = std::make_shared<http::Request>(httpContext_, resolver, family);
+         if (serverCertificate_)
+             request->set_certificate_authority(serverCertificate_);
++        request->timeout(std::chrono::seconds(15));
+         auto reqid = request->id();
+         request->set_method(restinio::http_method_get());
+         setHeaderFields(*request);
+         request->add_on_done_callback([this, reqid, family, infoState](const http::Response& response) {
++            if (not isDestroying_) {
++                std::lock_guard l(requestLock_);
++                requests_.erase(reqid);
++            }
+             if (infoState->cancel.load())
+                 return;
+             if (response.status_code != 200) {
+@@ -702,10 +792,6 @@
+                     onProxyInfos(proxyInfos, family);
+                 }
+             }
+-            if (not isDestroying_) {
+-                std::lock_guard l(requestLock_);
+-                requests_.erase(reqid);
+-            }
+         });
+ 
+         if (infoState->cancel.load())
+@@ -784,8 +870,8 @@
+     if (newStatus == NodeStatus::Connected) {
+         if (oldStatus == NodeStatus::Disconnected || oldStatus == NodeStatus::Connecting || launchConnectedCbs_) {
+             launchConnectedCbs_ = false;
+-            listenerRestartTimer_->expires_at(std::chrono::steady_clock::now());
+-            listenerRestartTimer_->async_wait(std::bind(&DhtProxyClient::restartListeners, this, std::placeholders::_1));
++            forceRestartAllListeners_.store(true);
++            scheduleListenerRestart(std::chrono::seconds(0));
+             if (not onConnectCallbacks_.empty()) {
+                 std::lock_guard lock(lockCallbacks_);
+                 callbacks_.emplace_back([cbs = std::move(onConnectCallbacks_)]() mutable {
+@@ -796,13 +882,13 @@
+                 });
+             }
+         }
+-        nextProxyConfirmationTimer_->expires_at(std::chrono::steady_clock::now() + std::chrono::minutes(15));
+-        nextProxyConfirmationTimer_->async_wait(
+-            std::bind(&DhtProxyClient::handleProxyConfirm, this, std::placeholders::_1));
+-    } else if (newStatus == NodeStatus::Disconnected) {
+-        nextProxyConfirmationTimer_->expires_at(std::chrono::steady_clock::now() + std::chrono::minutes(1));
+-        nextProxyConfirmationTimer_->async_wait(
+-            std::bind(&DhtProxyClient::handleProxyConfirm, this, std::placeholders::_1));
++        scheduleProxyConfirmation(std::chrono::minutes(15));
++    } else if (newStatus == NodeStatus::Connecting) {
++        // The proxy answered but does not have usable DHT nodes yet. Keep polling
++        // instead of leaving the client stuck in Connecting forever.
++        scheduleProxyConfirmation(std::chrono::seconds(15));
++    } else {
++        scheduleProxyConfirmation(std::chrono::minutes(1));
+     }
+     l.unlock();
+     loopSignal_();
+@@ -1061,11 +1147,15 @@
+                            ListenMethod method)
+ {
+     if (logger_)
+-        logger_->error("[proxy:client] [listen] sendListen: {}", (int) method);
++        logger_->debug("[proxy:client] [listen] sendListen: {}", (int) method);
+     try {
+         auto request = buildRequest();
+         listener.request = request;
+         auto reqid = request->id();
++        // Timeout covers DNS/connect/TLS/response headers. It is cleared when the
++        // proxy answers 200 and the long-lived listen stream takes over.
++        request->timeout(std::chrono::seconds(15));
++        auto generation = ++opstate->generation;
+         request->set_header(header);
+         setHeaderFields(*request);
+         if (method == ListenMethod::LISTEN)
+@@ -1077,7 +1167,9 @@
+         request->set_body(body);
+ #endif
+         auto rxBuf = std::make_shared<LineSplit>();
+-        request->add_on_body_callback([this, reqid, opstate, rxBuf, cb](const char* at, size_t length) {
++        request->add_on_body_callback([this, reqid, opstate, generation, rxBuf, cb](const char* at, size_t length) {
++            if (opstate->generation.load() != generation)
++                return;
+             try {
+                 auto& b = *rxBuf;
+                 b.append(at, length);
+@@ -1100,9 +1192,10 @@
+                         auto expired = json.get("expired", Json::Value(false)).asBool();
+                         {
+                             std::lock_guard lock(lockCallbacks_);
+-                            callbacks_.emplace_back([cb, value, opstate, expired]() {
+-                                if (not opstate->stop.load()
+-                                    and not cb({value}, expired, system_clock::time_point::min()))
++                            callbacks_.emplace_back([cb, value, opstate, generation, expired]() {
++                                if (opstate->generation.load() != generation || opstate->stop.load())
++                                    return;
++                                if (not cb({value}, expired, system_clock::time_point::min()))
+                                     opstate->stop.store(true);
+                             });
+                         }
+@@ -1115,20 +1208,43 @@
+                 opstate->ok.store(false);
+             }
+         });
+-        request->add_on_done_callback([this, opstate, reqid](const http::Response& response) {
++        request->add_on_done_callback([this, opstate, reqid, generation](const http::Response& response) {
++            if (not isDestroying_) {
++                std::lock_guard l(requestLock_);
++                requests_.erase(reqid);
++            }
++            // Ignore late completions from a stream that has already been replaced.
++            if (opstate->generation.load() != generation)
++                return;
++            const bool stopped = opstate->stop.load();
 +            bool retry = false;
              if (response.status_code != 200) {
                  if (logger_)
                      logger_->error("[proxy:client] [listen] send request #{} failed with code={}",
-@@ -1124,11 +1125,23 @@
+                                    reqid,
+                                    response.status_code);
                  opstate->ok.store(false);
-                 if (not response.aborted and response.status_code == 0)
-                     opFailed();
-+                else if (not response.aborted)
+-                if (not response.aborted and response.status_code == 0)
+-                    opFailed();
+-            }
+-            if (not isDestroying_) {
+-                std::lock_guard l(requestLock_);
+-                requests_.erase(reqid);
+-            }
++                if (not stopped and not isDestroying_) {
++                    if (response.status_code == 0)
++                        opFailed();
 +                    retry = true;
++                }
 +            } else if (not response.aborted) {
 +                // A listen stream must stay open until it is cancelled. A clean end means
 +                // that the proxy closed it (restart, idle timeout, network timeout). Re-arm
@@ -21,39 +469,51 @@
 +                if (logger_)
 +                    logger_->debug("[proxy:client] [listen] request #{} ended, rescheduling", reqid);
 +                opstate->ok.store(false);
++                if (not stopped and not isDestroying_)
++                    retry = true;
++            } else if (not stopped and not isDestroying_) {
++                // Timeout/cancel of the transport without a user stop.
++                opstate->ok.store(false);
 +                retry = true;
-             }
-             if (not isDestroying_) {
-                 std::lock_guard l(requestLock_);
-                 requests_.erase(reqid);
-             }
-+            if (retry and not opstate->stop and not isDestroying_)
-+                scheduleListenerRestart();
++            }
++            if (retry and not opstate->stop.load() and not isDestroying_)
++                scheduleListenerRestart(std::chrono::seconds(2));
          });
          {
              std::lock_guard l(requestLock_);
-@@ -1149,7 +1162,41 @@
+@@ -1139,17 +1255,44 @@
+         request->add_on_status_callback([wrequest = std::weak_ptr<http::Request>(request),
+                                          seconds = this->listenKeepIdle()](unsigned status_code) {
+             if (status_code == 200) {
+-                // increase TCP_KEEPIDLE to save power
+-                if (auto request = wrequest.lock())
++                if (auto request = wrequest.lock()) {
++                    // The stream is established; only TCP keepalive should watch it now.
++                    request->clear_timeout();
++                    // increase TCP_KEEPIDLE to save power
+                     if (auto conn = request->get_connection())
+                         conn->set_keepalive(seconds);
++                }
+             }
+         });
+         request->send();
      } catch (const std::exception& e) {
          if (logger_)
              logger_->error("[proxy:client] [listen] request failed: {}", e.what());
+-    }
 +        opstate->ok.store(false);
-+        scheduleListenerRestart();
++        scheduleListenerRestart(std::chrono::seconds(2));
 +    }
 +}
 +
 +void
-+DhtProxyClient::scheduleListenerRestart()
++DhtProxyClient::scheduleListenerRestart(std::chrono::seconds delay)
 +{
 +    if (isDestroying_ || !listenerRestartTimer_)
 +        return;
-+    {
-+        std::lock_guard l(lockCurrentProxyInfos_);
-+        if (statusIpv4_ == NodeStatus::Disconnected && statusIpv6_ == NodeStatus::Disconnected)
-+            return;
-     }
 +    if (logger_)
 +        logger_->debug("[proxy:client] [listeners] connection ended, scheduling restart");
-+    listenerRestartTimer_->expires_at(std::chrono::steady_clock::now() + std::chrono::seconds(2));
++    listenerRestartTimer_->expires_at(std::chrono::steady_clock::now() + delay);
 +    listenerRestartTimer_->async_wait(std::bind(&DhtProxyClient::restartListeners, this, std::placeholders::_1));
 +}
 +
@@ -63,31 +523,276 @@
 +    asio::post(httpContext_, [this]() {
 +        if (isDestroying_ || !listenerRestartTimer_)
 +            return;
-+        {
-+            std::lock_guard l(lockCurrentProxyInfos_);
-+            if (statusIpv4_ == NodeStatus::Disconnected && statusIpv6_ == NodeStatus::Disconnected)
-+                return;
-+        }
-+        listenerRestartTimer_->expires_at(std::chrono::steady_clock::now() + std::chrono::seconds(1));
-+        listenerRestartTimer_->async_wait(std::bind(&DhtProxyClient::restartListeners, this, std::placeholders::_1));
++        forceRestartAllListeners_.store(true);
++        scheduleListenerRestart(std::chrono::seconds(1));
 +    });
  }
  
  void
-@@ -1190,6 +1237,11 @@
+@@ -1190,34 +1333,96 @@
  
      if (isDestroying_)
          return;
+-    if (logger_)
+-        logger_->d("[proxy:client] [listeners] refresh permanent puts");
++    NodeStatus status;
 +    {
 +        std::lock_guard l(lockCurrentProxyInfos_);
-+        if (statusIpv4_ == NodeStatus::Disconnected && statusIpv6_ == NodeStatus::Disconnected)
-+            return;
++        status = std::max(statusIpv4_, statusIpv6_);
 +    }
-     if (logger_)
-         logger_->d("[proxy:client] [listeners] refresh permanent puts");
++    if (status != NodeStatus::Connected) {
++        if (status == NodeStatus::Disconnected)
++            getProxyInfos();
++        scheduleListenerRestart(std::chrono::seconds(3));
++        return;
++    }
++    const bool forceAll = forceRestartAllListeners_.exchange(false);
++
++    struct PutRefresh
++    {
++        InfoHash key;
++        Sp<Value> value;
++        Sp<std::atomic_bool> ok;
++    };
++    std::vector<PutRefresh> puts;
++    std::vector<std::pair<InfoHash, Sp<Value>>> pending;
++    {
++        std::lock_guard lock(searchLock_);
++        for (auto& search : searches_) {
++            const auto& key = search.first;
++            for (auto& put : search.second.puts) {
++                puts.push_back({key, put.second.value, put.second.ok});
++                if (!put.second.refreshPutTimer)
++                    put.second.refreshPutTimer = std::make_unique<asio::system_timer>(httpContext_);
++                put.second.refreshPutTimer->expires_at(std::chrono::system_clock::now() + proxy::OP_TIMEOUT
++                                                       - proxy::OP_MARGIN);
++                put.second.refreshPutTimer->async_wait(
++                    std::bind(&DhtProxyClient::handleRefreshPut, this, std::placeholders::_1, key, put.first));
++            }
++            // Restart failed pending puts
++            for (auto& pput : search.second.pendingPuts)
++                pending.emplace_back(key, pput);
++        }
++    }
++    if (logger_)
++        logger_->debug("[proxy:client] [listeners] refresh permanent puts");
++    for (auto& put : puts) {
++        doPut(put.key,
++              put.value,
++              [ok = put.ok](bool result) { *ok = result; },
++              time_point::max(),
++              true);
++    }
++    for (auto& [key, val] : pending) {
++        doPut(
++            key,
++            val,
++            [this, key, val](bool result) {
++                if (not result) {
++                    if (not isDestroying_)
++                        scheduleListenerRestart(std::chrono::seconds(10));
++                    return;
++                }
++                DoneCallback cb;
++                {
++                    std::lock_guard lock(searchLock_);
++                    auto search = searches_.find(key);
++                    if (search != searches_.end()) {
++                        auto it = search->second.pendingPutCallbacks.find(val);
++                        if (it != search->second.pendingPutCallbacks.end()) {
++                            cb = std::move(it->second);
++                            search->second.pendingPutCallbacks.erase(it);
++                        }
++                    }
++                }
++                if (cb) {
++                    {
++                        std::lock_guard lock(lockCallbacks_);
++                        callbacks_.emplace_back([cb]() { cb(true, {}); });
++                    }
++                    loopSignal_();
++                }
++            },
++            time_point::max(),
++            true);
++    }
  
---- a/include/opendht/dht_proxy_client.h	2026-12-29 13:30:00.473568268 +0100
-+++ b/include/opendht/dht_proxy_client.h	2026-12-29 13:32:57.817569335 +0100
+     std::lock_guard lock(searchLock_);
+-    for (auto& search : searches_) {
+-        const auto& key = search.first;
+-        for (auto& put : search.second.puts) {
+-            doPut(key, put.second.value, [ok = put.second.ok](bool result) { *ok = result; }, time_point::max(), true);
+-            if (!put.second.refreshPutTimer) {
+-                put.second.refreshPutTimer = std::make_unique<asio::system_timer>(httpContext_);
+-            }
+-            put.second.refreshPutTimer->expires_at(std::chrono::system_clock::now() + proxy::OP_TIMEOUT
+-                                                   - proxy::OP_MARGIN);
+-            put.second.refreshPutTimer->async_wait(
+-                std::bind(&DhtProxyClient::handleRefreshPut, this, std::placeholders::_1, key, put.first));
+-        }
+-        // Restart failed pending puts
+-        for (auto& pput : search.second.pendingPuts) {
+-            doPut(key, pput, {}, time_point::max(), true);
+-        }
+-    }
+     if (not deviceKey_.empty()) {
+         if (logger_)
+             logger_->debug("[proxy:client] [listeners] resubscribe due to a connectivity change");
+         // Connectivity changed, refresh all subscribe
+         for (auto& search : searches_)
+             for (auto& listener : search.second.listeners)
+-                if (!listener.second.opstate->ok)
++                if (forceAll or !listener.second.opstate or !listener.second.opstate->ok)
+                     resubscribe(search.first, listener.first, listener.second);
+         return;
+     }
+@@ -1226,16 +1431,19 @@
+     for (auto& search : searches_) {
+         for (auto& l : search.second.listeners) {
+             auto& listener = l.second;
+-            if (auto opstate = listener.opstate)
+-                opstate->stop = true;
+-            listener.request->cancel();
+-            listener.request.reset();
+-        }
+-    }
+-    for (auto& search : searches_) {
+-        for (auto& l : search.second.listeners) {
+-            auto& listener = l.second;
++            const bool needsRestart = forceAll or !listener.opstate or !listener.opstate->ok or !listener.request;
++            if (not needsRestart)
++                continue;
+             auto opstate = listener.opstate;
++            if (not opstate) {
++                opstate = std::make_shared<OperationState>();
++                listener.opstate = opstate;
++            }
++            opstate->stop.store(true);
++            if (listener.request) {
++                listener.request->cancel();
++                listener.request.reset();
++            }
+             // Redo listen
+             opstate->stop.store(false);
+             opstate->ok.store(true);
+--- a/src/http.cpp
++++ b/src/http.cpp
+@@ -1135,12 +1135,28 @@
+ }
+ 
+ void
++Request::clear_timeout()
++{
++    if (timeout_timer_)
++        timeout_timer_->cancel();
++}
++
++void
+ Request::cancel()
+ {
+-    if (auto r = resolver_)
+-        r->cancel();
+-    if (auto c = conn_)
+-        c->close();
++    auto doCancel = [wself = weak_from_this()]() {
++        if (auto self = wself.lock()) {
++            if (self->conn_)
++                self->conn_->close();
++            // cancel() is user-initiated: complete the request so callers relying on the
++            // done callback never wait forever for an operation that was dropped.
++            self->terminate(asio::error::operation_aborted);
++        }
++    };
++    if (ctx_.get_executor().running_in_this_thread())
++        doCancel();
++    else
++        asio::post(ctx_, std::move(doCancel));
+ }
+ 
+ void
+@@ -1408,9 +1424,6 @@
+     } else
+         conn_ = std::make_shared<Connection>(ctx_, false /*ssl*/, logger_);
+ 
+-    if (conn_ && timeoutCb_)
+-        conn_->timeout(timeout_, std::move(timeoutCb_));
+-
+     // try to connect to any until one works
+     std::weak_ptr<Request> wthis = shared_from_this();
+     conn_->async_connect(std::move(endpoints),
+@@ -1467,12 +1480,37 @@
+ {
+     notify_state_change(State::CREATED);
+ 
++    if (timeout_.count() > 0) {
++        if (!timeout_timer_)
++            timeout_timer_ = std::make_unique<asio::steady_timer>(ctx_);
++        timeout_timer_->expires_after(timeout_);
++        std::weak_ptr<Request> wtimeout = shared_from_this();
++        timeout_timer_->async_wait([wtimeout](const asio::error_code& ec) {
++            if (ec == asio::error::operation_aborted)
++                return;
++            if (auto self = wtimeout.lock()) {
++                if (self->finishing_.load())
++                    return;
++                if (self->logger_)
++                    self->logger_->error("[http:request:{:d}] request timeout", self->id_);
++                // Unblock any pending DNS/connect/TLS/read operation before notifying.
++                if (self->conn_)
++                    self->conn_->close();
++                if (self->timeoutCb_)
++                    self->timeoutCb_(asio::error::timed_out);
++                self->terminate(asio::error::timed_out);
++            }
++        });
++    }
++
+     std::weak_ptr<Request> wthis = shared_from_this();
+     resolver_->add_callback(
+         [wthis](const asio::error_code& ec, std::vector<asio::ip::tcp::endpoint> endpoints) {
+             if (auto sthis = wthis.lock()) {
+                 auto& this_ = *sthis;
+                 std::lock_guard lock(this_.mutex_);
++                if (this_.finishing_.load())
++                    return;
+                 if (ec) {
+                     if (this_.logger_)
+                         this_.logger_->error("[http:request:{:d}] resolve error: {:s}", this_.id_, ec.message());
+@@ -1525,6 +1563,9 @@
+ {
+     if (finishing_.exchange(true))
+         return;
++
++    if (timeout_timer_)
++        timeout_timer_->cancel();
+ 
+     response_.aborted = ec == asio::error::operation_aborted;
+     if (ec == asio::error::basic_errors::broken_pipe)
+--- a/include/opendht/http.h
++++ b/include/opendht/http.h
+@@ -256,8 +256,11 @@
+     void timeout(const std::chrono::seconds& timeout, HandlerCb cb = {})
+     {
+         timeout_ = timeout;
+-        timeoutCb_ = cb;
++        timeoutCb_ = std::move(cb);
+     }
++
++    /** Cancel a previously armed request timeout (e.g. once a streaming response started). */
++    void clear_timeout();
+ 
+     /** The previous request in case of redirect following */
+     std::shared_ptr<Request> getPrevious() const { return prev_.lock(); }
+@@ -369,6 +372,7 @@
+ 
+     HandlerCb timeoutCb_ {};
+     std::chrono::seconds timeout_ {0};
++    std::unique_ptr<asio::steady_timer> timeout_timer_ {};
+ };
+ 
+ } // namespace http
+--- a/include/opendht/dht_proxy_client.h
++++ b/include/opendht/dht_proxy_client.h
 @@ -291,10 +291,15 @@
      virtual size_t getStorageLimit() const override { return 0; }
      void setLocalStorageLimit(size_t) override {}
@@ -105,12 +810,42 @@
          loopSignal_();
      }
  
-@@ -321,6 +326,8 @@
+@@ -321,6 +326,9 @@
      SockAddr parsePublicAddress(const Json::Value& val);
  
      void opFailed();
-+    void scheduleListenerRestart();
++    void scheduleProxyConfirmation(std::chrono::seconds delay);
++    void scheduleListenerRestart(std::chrono::seconds delay = std::chrono::seconds(2));
 +    void forceListenerRefresh();
  
      void handleExpireListener(const asio::error_code& ec, const InfoHash& key);
  
+@@ -428,6 +436,7 @@
+     void handleProxyConfirm(const asio::error_code& ec);
+     std::unique_ptr<asio::steady_timer> nextProxyConfirmationTimer_;
+     std::unique_ptr<asio::steady_timer> listenerRestartTimer_;
++    std::atomic_bool forceRestartAllListeners_ {false};
+ 
+     /**
+      * Relaunch LISTEN requests if the client disconnect/reconnect.
+--- a/src/dhtrunner.cpp
++++ b/src/dhtrunner.cpp
+@@ -865,7 +865,17 @@
+         return;
+     ongoing_ops++;
+     pending_ops.emplace([this, h, ftoken = std::move(ftoken)](SecureDht& dht) {
+-        dht.cancelListen(h, ftoken.get());
++        size_t token = 0;
++        try {
++            if (ftoken.valid())
++                token = ftoken.get();
++        } catch (const std::future_error&) {
++            // The pending listen operation was dropped before it could register
++            // a token (e.g. the DHT was stopped/joined in the meantime): there is
++            // nothing to cancel. Letting this exception escape would terminate.
++        }
++        if (token != 0)
++            dht.cancelListen(h, token);
+         opEnded();
+     });
+     cv.notify_all();

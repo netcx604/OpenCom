@@ -792,6 +792,16 @@ private:
      */
     void onTrackedBuddyOnline(const std::string&);
 
+    /** Resend a locally cached, not-yet-confirmed outgoing trust request. */
+    void resendCachedTrustRequest(const std::string& contactId);
+
+    /** Retry all cached outgoing trust requests that are still unconfirmed. */
+    void retryPendingTrustRequests();
+
+    /** Keep presence tracking alive for an unconfirmed outgoing trust request. */
+    void ensurePendingTrustRequestTracked(const std::string& contactId);
+    void untrackPendingTrustRequest(const std::string& contactId);
+
     /**
      * Maps require port via UPnP and other async ops
      */
@@ -892,6 +902,9 @@ private:
     std::unique_ptr<PresenceManager> presenceManager_;
     uint64_t presenceListenerToken_ {0};
     uint64_t svcPresenceListenerToken_ {0};
+    std::mutex pendingTrustTrackingMtx_;
+    std::set<std::string> pendingTrustTracked_;
+    std::map<std::string, TimePoint> pendingTrustLastSent_;
 
     std::atomic_int syncCnt_ {0};
 

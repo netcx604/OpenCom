@@ -9,9 +9,12 @@
 package cx.ring.senior
 
 import android.Manifest
+import android.app.ActivityManager
+import android.app.NotificationManager
 import android.bluetooth.BluetoothManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -25,6 +28,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
@@ -61,6 +65,7 @@ import cx.ring.application.JamiApplication
 import cx.ring.client.CallActivity
 import cx.ring.databinding.ActivitySeniorHomeBinding
 import cx.ring.fragments.CallFragment
+import cx.ring.service.DaemonKeepAlive
 import cx.ring.utils.AndroidFileUtils
 import cx.ring.utils.ConversationPath
 import cx.ring.utils.DeviceUtils
@@ -488,6 +493,7 @@ class SeniorHomeActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        DaemonKeepAlive.schedule(this)
         handler.removeCallbacks(refreshRunnable)
         handler.post(refreshRunnable)
         val now = SystemClock.elapsedRealtime()
@@ -687,6 +693,13 @@ class SeniorHomeActivity : AppCompatActivity() {
         mAccountService.currentAccount != null && getOwnName().isNullOrBlank() &&
             getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
                 .getBoolean(KEY_NAME_PROMPT_DONE, false) -> R.string.senior_name_button
+        // Keep the background connection alive on Doze/OEM power management. Without these
+        // settings MIUI/EMUI stop the app after hours and calls/contact requests never arrive.
+        !batteryOptimizationIgnored() || isBackgroundRestricted() ->
+            R.string.senior_battery_optimization_button
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !fullScreenIntentAllowed() ->
+            R.string.senior_fullscreen_intent_button
+        oemBackgroundNeedsSetup() -> R.string.senior_background_button
         else -> null
     }
 
@@ -716,7 +729,216 @@ class SeniorHomeActivity : AppCompatActivity() {
             bluetoothIsOff() -> openBluetoothSettings()
             mAccountService.currentAccount != null && getOwnName().isNullOrBlank() ->
                 showChangeOwnNameDialog(false)
+            !batteryOptimizationIgnored() || isBackgroundRestricted() ->
+                requestIgnoreBatteryOptimization()
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !fullScreenIntentAllowed() ->
+                openFullScreenIntentSettings()
+            oemBackgroundNeedsSetup() -> showBackgroundReliabilityDialog()
         }
+    }
+
+    private fun batteryOptimizationIgnored(): Boolean = try {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        pm?.isIgnoringBatteryOptimizations(packageName) ?: true
+    } catch (e: Exception) {
+        Log.w(TAG, "Cannot read battery optimization state", e)
+        true
+    }
+
+    private fun isBackgroundRestricted(): Boolean = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            (getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isBackgroundRestricted == true
+        } else false
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun fullScreenIntentAllowed(): Boolean = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.canUseFullScreenIntent() ?: true
+        } else true
+    } catch (e: Exception) {
+        true
+    }
+
+    private fun isXiaomiDevice(): Boolean {
+        val names = listOf(Build.MANUFACTURER, Build.BRAND).map { it.orEmpty().lowercase(Locale.ROOT) }
+        return names.any { it.contains("xiaomi") || it.contains("redmi") || it.contains("poco") }
+    }
+
+    private fun isHuaweiDevice(): Boolean {
+        val names = listOf(Build.MANUFACTURER, Build.BRAND).map { it.orEmpty().lowercase(Locale.ROOT) }
+        return names.any { it.contains("huawei") || it.contains("honor") }
+    }
+
+    private fun oemBackgroundNeedsSetup(): Boolean {
+        if (!isXiaomiDevice() && !isHuaweiDevice()) return false
+        return !getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_OEM_BACKGROUND_CONFIRMED, false)
+    }
+
+    private fun requestIgnoreBatteryOptimization() {
+        getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_BATTERY_OPTIMIZATION_ASKED, true).apply()
+        if (isBackgroundRestricted()) {
+            // Android 13+ "Restricted" background usage is configured in the app details.
+            openAppSettings()
+            return
+        }
+        try {
+            startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                    .setData(android.net.Uri.parse("package:$packageName"))
+            )
+            return
+        } catch (e: Exception) {
+            Log.w(TAG, "Direct battery optimization request unavailable", e)
+        }
+        try {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot open battery optimization settings", e)
+            openAppSettings()
+        }
+    }
+
+    private fun openFullScreenIntentSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)
+                        .setData(android.net.Uri.parse("package:$packageName"))
+                )
+                return
+            } catch (e: Exception) {
+                Log.w(TAG, "Full-screen intent settings unavailable", e)
+            }
+        }
+        openNotificationSettings()
+    }
+
+    private fun startFirstAvailableOemIntent(intents: List<Intent>): Boolean {
+        for (intent in intents) {
+            try {
+                startActivity(intent)
+                return true
+            } catch (e: Exception) {
+                Log.w(TAG, "OEM settings screen unavailable: ${intent.component ?: intent.action}", e)
+            }
+        }
+        return false
+    }
+
+    private fun openOemAutostartSettings() {
+        val opened = when {
+            isXiaomiDevice() -> startFirstAvailableOemIntent(listOf(
+                Intent().setComponent(ComponentName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                )),
+                Intent("miui.intent.action.OP_AUTO_START").addCategory(Intent.CATEGORY_DEFAULT),
+                Intent("miui.intent.action.APP_PERM_EDITOR")
+                    .putExtra("extra_pkgname", packageName)
+            ))
+            isHuaweiDevice() -> startFirstAvailableOemIntent(listOf(
+                Intent().setComponent(ComponentName(
+                    "com.huawei.systemmanager",
+                    "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"
+                )),
+                Intent().setComponent(ComponentName(
+                    "com.huawei.systemmanager",
+                    "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"
+                )),
+                Intent().setComponent(ComponentName(
+                    "com.huawei.systemmanager",
+                    "com.huawei.systemmanager.optimize.process.ProtectActivity"
+                )),
+                Intent().setComponent(ComponentName(
+                    "com.hihonor.systemmanager",
+                    "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"
+                )),
+                Intent().setComponent(ComponentName(
+                    "com.hihonor.systemmanager",
+                    "com.hihonor.systemmanager.appcontrol.activity.StartupAppControlActivity"
+                ))
+            ))
+            else -> false
+        }
+        if (!opened) openAppSettings()
+    }
+
+    private fun openOemBatterySettings() {
+        if (isXiaomiDevice()) {
+            val opened = startFirstAvailableOemIntent(listOf(
+                Intent().setComponent(ComponentName(
+                    "com.miui.powerkeeper",
+                    "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"
+                ))
+                    .putExtra("package_name", packageName)
+                    .putExtra("package_label", getString(R.string.app_name)),
+                Intent("miui.intent.action.APP_PERM_EDITOR")
+                    .putExtra("extra_pkgname", packageName)
+            ))
+            if (opened) return
+        }
+        requestIgnoreBatteryOptimization()
+    }
+
+    private fun showBackgroundReliabilityDialog() {
+        if (isFinishing || isDestroyed) return
+        val container = dialogContainer()
+        var dialog: AlertDialog? = null
+        addDialogTitle(container, getString(R.string.senior_background_dialog_title))
+        val status = ArrayList<String>()
+        status.add(getString(
+            if (batteryOptimizationIgnored() && !isBackgroundRestricted())
+                R.string.senior_background_battery_ok
+            else R.string.senior_background_battery_bad
+        ))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            status.add(getString(
+                if (fullScreenIntentAllowed()) R.string.senior_background_fullscreen_ok
+                else R.string.senior_background_fullscreen_bad
+            ))
+        }
+        addDialogText(container, status.joinToString("\n"), 9)
+        val messageRes = when {
+            isXiaomiDevice() -> R.string.senior_background_dialog_message_miui
+            isHuaweiDevice() -> R.string.senior_background_dialog_message_huawei
+            else -> R.string.senior_background_dialog_message_other
+        }
+        addDialogText(container, getString(messageRes), 9)
+        if (!batteryOptimizationIgnored() || isBackgroundRestricted()) {
+            addDialogButton(container, getString(R.string.senior_background_open_battery), R.color.senior_orange, 72f, 23f) {
+                dialog?.dismiss()
+                openOemBatterySettings()
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !fullScreenIntentAllowed()) {
+            addDialogButton(container, getString(R.string.senior_fullscreen_intent_button), R.color.senior_primary, 72f, 23f) {
+                dialog?.dismiss()
+                openFullScreenIntentSettings()
+            }
+        }
+        if (isXiaomiDevice() || isHuaweiDevice()) {
+            addDialogButton(container, getString(
+                if (isXiaomiDevice()) R.string.senior_background_open_autostart
+                else R.string.senior_background_open_app_start
+            ), R.color.senior_primary, 72f, 23f) {
+                dialog?.dismiss()
+                openOemAutostartSettings()
+            }
+        }
+        addDialogButton(container, getString(R.string.senior_background_done), R.color.senior_green, 78f, 25f) {
+            getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_OEM_BACKGROUND_CONFIRMED, true).apply()
+            dialog?.dismiss()
+            refreshUi()
+        }
+        addDialogButton(container, getString(R.string.senior_background_later), R.color.senior_neutral, 64f, 21f) {
+            dialog?.dismiss()
+        }
+        dialog = showSeniorDialog(container)
     }
 
     private fun openNotificationSettings() {
@@ -2634,6 +2856,10 @@ class SeniorHomeActivity : AppCompatActivity() {
             dialog?.dismiss()
             showLanguageDialog(false)
         }
+        addDialogButton(container, getString(R.string.senior_background_settings), R.color.senior_primary, 66f, 23f) {
+            dialog?.dismiss()
+            showBackgroundReliabilityDialog()
+        }
         addDialogButton(container, getString(R.string.senior_device_change), R.color.senior_primary, 66f, 23f) {
             dialog?.dismiss()
             showDeviceChangeDialog()
@@ -3011,6 +3237,8 @@ class SeniorHomeActivity : AppCompatActivity() {
         private const val KEY_NOTIF_PERMISSION_ASKED = "senior_notif_permission_asked"
         private const val KEY_MIC_PERMISSION_ASKED = "senior_mic_permission_asked"
         private const val KEY_NEARBY_PERMISSION_ASKED = "senior_nearby_permission_asked"
+        private const val KEY_BATTERY_OPTIMIZATION_ASKED = "senior_battery_optimization_asked"
+        private const val KEY_OEM_BACKGROUND_CONFIRMED = "senior_oem_background_confirmed"
         private const val OUTGOING_RETRY_MS = 20_000L
         private const val CONNECTIVITY_REFRESH_THROTTLE_MS = 10_000L
         private const val GROUP_MAX_PARTICIPANTS = 8

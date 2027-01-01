@@ -1093,7 +1093,11 @@ JamiAccount::loadConfig()
     }
     if (config().proxyEnabled) {
         try {
-            auto str = fileutils::loadCacheTextFile(cachePath_ / "dhtproxy", std::chrono::hours(24 * 14));
+            std::string str;
+            {
+                std::lock_guard lk(dhtnet::fileutils::getFileLock(cachePath_ / "dhtproxy"));
+                str = fileutils::loadCacheTextFile(cachePath_ / "dhtproxy", std::chrono::hours(24 * 14));
+            }
             Json::Value root;
             if (json::parse(str, root)) {
                 proxyServerCached_ = root[getProxyConfigKey()].asString();
@@ -1335,6 +1339,7 @@ JamiAccount::onContactRemoved(const std::string& uri, bool banned, TimePoint req
 {
     if (!id_.first)
         return;
+    untrackPendingTrustRequest(uri);
     dht::ThreadPool::io().run([w = weak(), uri, banned, requestsUntil] {
         if (auto shared = w.lock()) {
             // Erase linked conversation's requests
@@ -1432,6 +1437,7 @@ JamiAccount::onConversationRequestAccepted(const std::string& conversationId, co
 void
 JamiAccount::onContactConfirmed(const std::string& uri, const std::string& convFromReq)
 {
+    untrackPendingTrustRequest(uri);
     dht::ThreadPool::io().run([w = weak(), convFromReq, uri] {
         if (auto shared = w.lock()) {
             shared->convModule(true);
@@ -1934,69 +1940,150 @@ void
 JamiAccount::onTrackedBuddyOnline(const std::string& contactId)
 {
     JAMI_DEBUG("[Account {:s}] Buddy {} online", getAccountID(), contactId);
-    std::lock_guard lock(presenceStateMtx_);
-    auto& state = presenceState_[contactId];
-    if (state < PresenceState::AVAILABLE) {
-        state = PresenceState::AVAILABLE;
-        emitSignal<libjami::PresenceSignal::NewBuddyNotification>(getAccountID(),
-                                                                  contactId,
-                                                                  static_cast<int>(PresenceState::AVAILABLE),
-                                                                  "");
+    {
+        std::lock_guard lock(presenceStateMtx_);
+        auto& state = presenceState_[contactId];
+        if (state < PresenceState::AVAILABLE) {
+            state = PresenceState::AVAILABLE;
+            emitSignal<libjami::PresenceSignal::NewBuddyNotification>(getAccountID(),
+                                                                      contactId,
+                                                                      static_cast<int>(PresenceState::AVAILABLE),
+                                                                      "");
+        }
     }
 
     if (auto details = getContactInfo(contactId)) {
-        if (!details->confirmed) {
-            auto convId = convModule()->getOneToOneConversation(contactId);
-            if (convId.empty())
-                return;
-            // In this case, the TrustRequest was sent but never confirmed (cause the contact was
-            // offline maybe) To avoid the contact to never receive the conv request, retry there
-            std::lock_guard lock(configurationMutex_);
-            if (accountManager_) {
-                // Retrieve cached payload for trust request.
-                auto requestPath = cachePath_ / "requests" / contactId;
-                std::vector<uint8_t> payload;
-                try {
-                    payload = fileutils::loadFile(requestPath);
-                } catch (...) {
-                }
-                if (payload.size() >= 64000) {
-                    JAMI_WARNING("[Account {:s}] Trust request for contact {:s} is too big, reset payload",
-                                 getAccountID(),
-                                 contactId);
-                    payload.clear();
-                }
-                // Reuse the original invite timestamp so this passive retry isn't treated as a
-                // fresh invitation; fall back to now() if no cached timestamp is found (e.g.
-                // cache predates this mechanism, or the sidecar failed to write previously).
-                auto tsPath = cachePath_ / "requests" / (contactId + ".ts");
-                TimePoint invited {};
-                try {
-                    auto tsData = fileutils::loadFile(tsPath);
-                    auto invitedMs = std::stoll(std::string(tsData.begin(), tsData.end()));
-                    if (invitedMs > 0)
-                        invited = timePointFromMilliseconds(invitedMs);
-                } catch (const std::exception& e) {
-                    JAMI_WARNING("[Account {:s}] Unable to load invite timestamp for {:s}: {}",
-                                 getAccountID(),
-                                 contactId,
-                                 e.what());
-                }
-                if (invited == TimePoint {}) {
-                    invited = nowMs();
-                    // Persist the fallback so subsequent retries stay stable instead of minting
-                    // a new timestamp (and thus looking like a fresh re-invitation) every time.
-                    std::ofstream tsFile(tsPath, std::ios::trunc | std::ios::binary);
-                    if (tsFile.is_open())
-                        tsFile << toMillisecondsSinceEpoch(invited);
-                    else
-                        JAMI_WARNING("[Account {:s}] Unable to write invite timestamp for {:s}",
-                                     getAccountID(),
-                                     contactId);
-                }
-                accountManager_->sendTrustRequest(contactId, convId, payload, invited);
-            }
+        // In this case, the TrustRequest was sent but never confirmed (cause the contact was
+        // offline maybe) To avoid the contact to never receive the conv request, retry there
+        if (!details->confirmed)
+            resendCachedTrustRequest(contactId);
+    }
+}
+
+void
+JamiAccount::ensurePendingTrustRequestTracked(const std::string& contactId)
+{
+    if (!presenceManager_)
+        return;
+    {
+        std::lock_guard lock(pendingTrustTrackingMtx_);
+        if (!pendingTrustTracked_.emplace(contactId).second)
+            return;
+    }
+    // Presence tracking lets us retransmit as soon as the peer announces a
+    // device, even if no active conversation is bootstrapped yet.
+    presenceManager_->trackBuddy(contactId);
+}
+
+void
+JamiAccount::untrackPendingTrustRequest(const std::string& contactId)
+{
+    bool tracked = false;
+    {
+        std::lock_guard lock(pendingTrustTrackingMtx_);
+        tracked = pendingTrustTracked_.erase(contactId) > 0;
+        pendingTrustLastSent_.erase(contactId);
+    }
+    if (tracked && presenceManager_)
+        presenceManager_->untrackBuddy(contactId);
+}
+
+void
+JamiAccount::resendCachedTrustRequest(const std::string& contactId)
+{
+    // Callers either already track this pending request (sendTrustRequest /
+    // retryPendingTrustRequests) or are invoked from the presence listener for an
+    // already tracked contact; only a cached outgoing request is resent here.
+    auto* cm = convModule();
+    if (!cm)
+        return;
+    auto convId = cm->getOneToOneConversation(contactId);
+    if (convId.empty())
+        return;
+    // Retrieve cached payload for trust request. Its presence also marks a request
+    // queued by this account (vs. an incoming request).
+    auto requestPath = cachePath_ / "requests" / contactId;
+    std::vector<uint8_t> payload;
+    try {
+        payload = fileutils::loadFile(requestPath);
+    } catch (...) {
+        return;
+    }
+    if (payload.size() >= 64000) {
+        JAMI_WARNING("[Account {:s}] Trust request for contact {:s} is too big, reset payload",
+                     getAccountID(),
+                     contactId);
+        payload.clear();
+    }
+    // Reuse the original invite timestamp so this passive retry isn't treated as a
+    // fresh invitation; fall back to now() if no cached timestamp is found (e.g.
+    // cache predates this mechanism, or the sidecar failed to write previously).
+    auto tsPath = cachePath_ / "requests" / (contactId + ".ts");
+    TimePoint invited {};
+    try {
+        auto tsData = fileutils::loadFile(tsPath);
+        auto invitedMs = std::stoll(std::string(tsData.begin(), tsData.end()));
+        if (invitedMs > 0)
+            invited = timePointFromMilliseconds(invitedMs);
+    } catch (const std::exception& e) {
+        JAMI_WARNING("[Account {:s}] Unable to load invite timestamp for {:s}: {}",
+                     getAccountID(),
+                     contactId,
+                     e.what());
+    }
+    if (invited == TimePoint {}) {
+        invited = nowMs();
+        // Persist the fallback so subsequent retries stay stable instead of minting
+        // a new timestamp (and thus looking like a fresh re-invitation) every time.
+        std::ofstream tsFile(tsPath, std::ios::trunc | std::ios::binary);
+        if (tsFile.is_open())
+            tsFile << toMillisecondsSinceEpoch(invited);
+        else
+            JAMI_WARNING("[Account {:s}] Unable to write invite timestamp for {:s}",
+                         getAccountID(),
+                         contactId);
+    }
+    // Automatic retries (presence online, connectivity changes, DHT reconnect) can
+    // fire in bursts. Each put creates a new DHT value, so without throttling the
+    // peer inbox fills up with duplicate trust requests. An explicit send from the
+    // UI goes through sendTrustRequest() and is not throttled.
+    {
+        std::lock_guard lock(pendingTrustTrackingMtx_);
+        const auto now = nowMs();
+        auto it = pendingTrustLastSent_.find(contactId);
+        if (it != pendingTrustLastSent_.end()
+            && now - it->second < std::chrono::seconds(15))
+            return;
+        pendingTrustLastSent_[contactId] = now;
+    }
+    std::lock_guard lock(configurationMutex_);
+    if (accountManager_ && accountManager_->getInfo())
+        accountManager_->sendTrustRequest(contactId, convId, payload, invited);
+}
+
+void
+JamiAccount::retryPendingTrustRequests()
+{
+    if (not isUsable())
+        return;
+    std::vector<std::string> pending;
+    {
+        std::lock_guard lock(configurationMutex_);
+        if (!accountManager_ || !accountManager_->getInfo() || !accountManager_->getInfo()->contacts)
+            return;
+        auto contacts = accountManager_->getInfo()->contacts->getContacts();
+        for (const auto& [id, contact] : contacts) {
+            if (contact.confirmed or not contact.isActive())
+                continue;
+            auto contactId = id.toString();
+            std::error_code ec;
+            if (std::filesystem::exists(cachePath_ / "requests" / contactId, ec))
+                pending.push_back(std::move(contactId));
         }
+    }
+    for (const auto& contactId : pending) {
+        ensurePendingTrustRequestTracked(contactId);
+        resendCachedTrustRequest(contactId);
     }
 }
 
@@ -2259,6 +2346,12 @@ JamiAccount::initDhtContext()
         }
 
         setRegistrationState(state);
+        if (newStatus == dht::NodeStatus::Connected) {
+            runOnMainThread([w = weak()] {
+                if (auto account = w.lock())
+                    account->retryPendingTrustRequests();
+            });
+        }
     };
 
     context.identityAnnouncedCb = [this](bool ok) {
@@ -3067,6 +3160,12 @@ JamiAccount::connectivityChanged()
             connectionManager_->setPublishedAddress({});
         }
     }
+    // Presence/push is unavailable in this build: don't rely solely on a later
+    // online transition to retransmit an unconfirmed outgoing contact request.
+    runOnMainThread([w = weak()] {
+        if (auto account = w.lock())
+            account->retryPendingTrustRequests();
+    });
 }
 
 void
@@ -3270,6 +3369,8 @@ JamiAccount::loadCachedUrl(const std::string& url,
                 std::lock_guard lk(dhtnet::fileutils::getFileLock(cachePath));
                 data = fileutils::loadCacheTextFile(cachePath, cacheDuration);
             }
+            if (data.empty())
+                throw std::runtime_error("empty cached data");
             dht::http::Response ret;
             ret.body = std::move(data);
             ret.status_code = 200;
@@ -3280,13 +3381,22 @@ JamiAccount::loadCachedUrl(const std::string& url,
             if (auto sthis = w.lock()) {
                 auto req = std::make_shared<dht::http::Request>(
                     *Manager::instance().ioContext(), url, [cb, cachePath, w](const dht::http::Response& response) {
-                        if (response.status_code == 200) {
+                        if (response.status_code == 200 and not response.body.empty()) {
                             try {
                                 std::lock_guard lk(dhtnet::fileutils::getFileLock(cachePath));
-                                fileutils::saveFile(cachePath,
+                                auto tmpPath = cachePath;
+                                tmpPath += ".tmp";
+                                fileutils::saveFile(tmpPath,
                                                     (const uint8_t*) response.body.data(),
                                                     response.body.size(),
                                                     0600);
+                                std::error_code ec;
+                                std::filesystem::rename(tmpPath, cachePath, ec);
+                                if (ec) {
+                                    JAMI_WARNING("Failed to replace cache '{}': {}", cachePath, ec.message());
+                                    std::filesystem::remove(tmpPath, ec);
+                                    throw std::runtime_error("cache rename failed");
+                                }
                                 JAMI_LOG("Cached result to '{}'", cachePath);
                             } catch (const std::exception& ex) {
                                 JAMI_WARNING("Failed to save result to '{}': {}", cachePath, ex.what());
@@ -3301,6 +3411,8 @@ JamiAccount::loadCachedUrl(const std::string& url,
                                         std::lock_guard lk(dhtnet::fileutils::getFileLock(cachePath));
                                         data = fileutils::loadTextFile(cachePath);
                                     }
+                                    if (data.empty())
+                                        throw std::runtime_error("Empty cached data");
                                     dht::http::Response ret;
                                     ret.body = std::move(data);
                                     ret.status_code = 200;
@@ -3315,6 +3427,7 @@ JamiAccount::loadCachedUrl(const std::string& url,
                             if (auto sthis = w.lock())
                                 sthis->requests_.erase(req);
                     });
+                req->timeout(std::chrono::seconds(15));
                 sthis->requests_.emplace(req);
                 req->send();
             }
@@ -3326,26 +3439,51 @@ void
 JamiAccount::loadCachedProxyServer(std::function<void(const std::string& proxy)> cb)
 {
     const auto& conf = config();
-    if (conf.proxyEnabled and proxyServerCached_.empty()) {
-        JAMI_DEBUG("[Account {:s}] Loading DHT proxy URL: {:s}", getAccountID(), conf.proxyListUrl);
-        if (conf.proxyListUrl.empty() or not conf.proxyListEnabled) {
-            cb(getDhtProxyServer(conf.proxyServer));
-        } else {
-            loadCachedUrl(conf.proxyListUrl,
-                          cachePath_ / "dhtproxylist",
-                          std::chrono::hours(24 * 3),
-                          [w = weak(), cb = std::move(cb)](const dht::http::Response& response) {
-                              if (auto sthis = w.lock()) {
-                                  if (response.status_code == 200) {
-                                      cb(sthis->getDhtProxyServer(response.body));
-                                  } else {
-                                      cb(sthis->getDhtProxyServer(sthis->config().proxyServer));
-                                  }
-                              }
-                          });
-        }
-    } else {
+    if (not conf.proxyEnabled or not proxyServerCached_.empty()) {
         cb(proxyServerCached_);
+        return;
+    }
+    if (conf.proxyListUrl.empty() or not conf.proxyListEnabled) {
+        cb(getDhtProxyServer(conf.proxyServer));
+        return;
+    }
+
+    JAMI_DEBUG("[Account {:s}] Loading DHT proxy URL: {:s}", getAccountID(), conf.proxyListUrl);
+    const auto cachePath = cachePath_ / "dhtproxylist";
+    bool needsRefresh = false;
+    std::string selected;
+    try {
+        std::string data;
+        {
+            std::lock_guard lk(dhtnet::fileutils::getFileLock(cachePath));
+            try {
+                data = fileutils::loadCacheTextFile(cachePath, std::chrono::hours(24 * 3));
+            } catch (...) {
+                // Never block registration on the proxy-list HTTP request. Keep using
+                // an expired list (or the configured default below) and update the
+                // cache asynchronously for the next start.
+                data = fileutils::loadTextFile(cachePath);
+                needsRefresh = true;
+            }
+        }
+        if (not data.empty())
+            selected = getDhtProxyServer(data);
+    } catch (...) {
+        needsRefresh = true;
+    }
+    if (selected.empty()) {
+        selected = getDhtProxyServer(conf.proxyServer);
+        if (selected.empty())
+            selected = getDhtProxyServer("dhtproxy.jami.net:[80-95]");
+    }
+    if (selected.empty())
+        JAMI_WARNING("[Account {:s}] Unable to determine a DHT proxy server", getAccountID());
+    else
+        proxyServerCached_ = selected;
+    cb(proxyServerCached_);
+
+    if (needsRefresh) {
+        loadCachedUrl(conf.proxyListUrl, cachePath, std::chrono::seconds(0), [](const dht::http::Response&) {});
     }
 }
 
@@ -3377,17 +3515,29 @@ JamiAccount::getDhtProxyServer(const std::string& serverList)
         auto randIt = proxys.begin();
         std::advance(randIt, std::uniform_int_distribution<unsigned long>(0, proxys.size() - 1)(rand));
         proxyServerCached_ = *randIt;
-        // Cache it!
+        // Cache it atomically so a crash/kill during startup cannot leave an empty
+        // or truncated proxy cache that forces another slow list download.
         dhtnet::fileutils::check_dir(cachePath_, 0700);
         auto proxyCachePath = cachePath_ / "dhtproxy";
-        std::ofstream file(proxyCachePath);
+        auto tmpPath = proxyCachePath;
+        tmpPath += ".tmp";
         JAMI_DEBUG("Cache DHT proxy server: {}", proxyServerCached_);
         Json::Value node(Json::objectValue);
         node[getProxyConfigKey()] = proxyServerCached_;
-        if (file.is_open())
+        std::lock_guard lk(dhtnet::fileutils::getFileLock(proxyCachePath));
+        std::ofstream file(tmpPath, std::ios::trunc | std::ios::binary);
+        if (file.is_open()) {
             file << node;
-        else
-            JAMI_WARNING("Unable to write into {}", proxyCachePath);
+            file.flush();
+            file.close();
+            std::error_code ec;
+            std::filesystem::rename(tmpPath, proxyCachePath, ec);
+            if (ec) {
+                JAMI_WARNING("Unable to replace proxy cache {}: {}", proxyCachePath, ec.message());
+                std::filesystem::remove(tmpPath, ec);
+            }
+        } else
+            JAMI_WARNING("Unable to write into {}", tmpPath);
     }
     return proxyServerCached_;
 }
@@ -3531,6 +3681,7 @@ JamiAccount::addContact(const std::string& uri, bool confirmed)
 void
 JamiAccount::removeContact(const std::string& uri, bool ban)
 {
+    untrackPendingTrustRequest(uri);
     std::lock_guard lock(configurationMutex_);
     if (accountManager_)
         accountManager_->removeContact(uri, ban);
@@ -3876,6 +4027,15 @@ JamiAccount::sendTrustRequest(const std::string& to, const std::vector<uint8_t>&
     if (payload.size() >= 64000) {
         JAMI_WARNING("Trust request is too big. Remove payload");
     }
+
+    // Record the explicit send before starting presence tracking: tracking can
+    // trigger onTrackedBuddyOnline() immediately, which would otherwise resend
+    // the request a second time right away.
+    {
+        std::lock_guard lock(pendingTrustTrackingMtx_);
+        pendingTrustLastSent_[to] = nowMs();
+    }
+    ensurePendingTrustRequestTracked(to);
 
     auto conversation = convModule()->getOneToOneConversation(to);
     if (conversation.empty())

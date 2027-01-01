@@ -607,15 +607,43 @@ class ConversationFacade(
         acceptRequest(conversation.accountId, conversation.uri)
     }
 
+    private fun cancelTrustRequestNotificationIfNoOthers(accountId: String) {
+        val pending = mAccountService.getAccount(accountId)?.getPending()
+        // With multiple pending requests the list notification must stay visible for the
+        // remaining requests; only clear it when this was the (last) request.
+        if (pending == null || pending.size <= 1) {
+            mNotificationService.cancelTrustRequestNotification(accountId)
+        }
+    }
+
     private fun acceptRequest(accountId: String, contactUri: Uri) {
         mPreferencesService.removeRequestPreferences(accountId, contactUri.rawRingId)
+        cancelTrustRequestNotificationIfNoOthers(accountId)
         mAccountService.acceptTrustRequest(accountId, contactUri)
+        scheduleTrustRequestNotificationCleanup(accountId)
     }
 
     fun discardRequest(accountId: String, contact: Uri) {
         //mHistoryService.clearHistory(contact.uri, accountId, true).subscribe()
         mPreferencesService.removeRequestPreferences(accountId, contact.rawRingId)
+        cancelTrustRequestNotificationIfNoOthers(accountId)
         mAccountService.discardTrustRequest(accountId, contact)
+        scheduleTrustRequestNotificationCleanup(accountId)
+    }
+
+    /**
+     * Accepting/declining triggers short-lived pending-subject updates while the daemon
+     * commits the transition. Re-cancel the request notification once those updates settled,
+     * unless an unrelated request is still pending.
+     */
+    private fun scheduleTrustRequestNotificationCleanup(accountId: String) {
+        mDisposableBag.add(Completable.timer(1_500, TimeUnit.MILLISECONDS, Schedulers.computation())
+            .subscribe({
+                val pending = mAccountService.getAccount(accountId)?.getPending() ?: emptyList()
+                if (pending.isEmpty()) {
+                    mNotificationService.cancelTrustRequestNotification(accountId)
+                }
+            }, { e -> Log.w(TAG, "Trust request notification cleanup failed", e) }))
     }
 
     private fun handleDataTransferEvent(transfer: DataTransfer) {

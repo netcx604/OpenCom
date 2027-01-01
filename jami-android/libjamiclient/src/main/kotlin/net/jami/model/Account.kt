@@ -59,6 +59,7 @@ class Account(
     val loaded: Completable
         get() = loadedSubject
 
+    @Volatile
     private var historyLoaded = false
 
     private val conversationMapSubject: Subject<Map<String, Conversation>> = BehaviorSubject.create()

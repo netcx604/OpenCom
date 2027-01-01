@@ -49,6 +49,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"
         tools:ignore="ForegroundServicesPolicy" />
@@ -260,6 +261,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <receiver
+            android:name=".service.DaemonKeepAliveReceiver"
+            android:exported="false" />
 
         <service
             android:name=".service.CallNotificationService"
@@ -322,6 +326,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         <service
             android:name=".service.DRingService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="dataSync|remoteMessaging|shortService">
             <intent-filter>
                 <action android:name=".service.DRingService" />

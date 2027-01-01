@@ -272,6 +272,13 @@ endif()
 
 if(NOT MSVC)
     include(FindPkgConfig)
+    if (ANDROID)
+        # Android contrib libraries are linked statically. Ask pkg-config for the
+        # static dependency closure so private requirements (libupnp, natpmp,
+        # srtp, yuv, argon2, ...) are resolved to actual library paths too;
+        # otherwise a clean build fails at link time with undefined symbols.
+        set(PKG_CONFIG_ARGN "--static" CACHE STRING "Arguments to supply to pkg-config" FORCE)
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         pkg_search_module (udev REQUIRED IMPORTED_TARGET libudev)
         pkg_search_module (pulseaudio IMPORTED_TARGET libpulse)

@@ -67,6 +67,14 @@ class AccountService(
 ) {
     private val scheduler = Schedulers.from(mExecutor)
     private val conversationCallbacks = ConversationCallbackDispatcher()
+    private data class PendingConversationRequest(
+        val accountId: String,
+        val conversationId: String,
+        val metadata: Map<String, String>
+    )
+    // Daemon callbacks can arrive before the local account cache has finished loading
+    // (cold start). Keep them instead of dropping the contact request forever.
+    private val pendingConversationRequests = ArrayList<PendingConversationRequest>()
     private class ConversationLoad(
         val conversation: Conversation,
         val subject: SingleSubject<Conversation>
@@ -293,6 +301,7 @@ class AccountService(
             }
         }
         mAccountList = newAccounts
+        replayPendingConversationRequests()
         val scheduler = Schedulers.computation()
         toLoad.forEach { account ->
             account.registrationStateObservable
@@ -1999,11 +2008,35 @@ class AccountService(
         }
     }
 
+    private fun replayPendingConversationRequests() {
+        val ready = ArrayList<PendingConversationRequest>()
+        synchronized(pendingConversationRequests) {
+            val iterator = pendingConversationRequests.iterator()
+            while (iterator.hasNext()) {
+                val request = iterator.next()
+                if (getAccount(request.accountId) != null) {
+                    ready.add(request)
+                    iterator.remove()
+                }
+            }
+        }
+        ready.forEach { conversationRequestReceived(it.accountId, it.conversationId, it.metadata) }
+    }
+
     private fun conversationRequestReceivedNow(accountId: String, conversationId: String, metadata: Map<String, String>) {
         Log.w(TAG, "ConversationCallback: conversationRequestReceived $accountId/$conversationId ${metadata.size}")
         val account = getAccount(accountId)
         if (account == null || conversationId.isEmpty()) {
-            Log.w(TAG, "conversationRequestReceived: unable to find account")
+            if (accountId.isNotEmpty() && conversationId.isNotEmpty()) {
+                synchronized(pendingConversationRequests) {
+                    if (pendingConversationRequests.none {
+                            it.accountId == accountId && it.conversationId == conversationId
+                        }) {
+                        pendingConversationRequests.add(PendingConversationRequest(accountId, conversationId, HashMap(metadata)))
+                    }
+                }
+            }
+            Log.w(TAG, "conversationRequestReceived: unable to find account, buffering request")
             return
         }
         val mode = parseConversationMode(

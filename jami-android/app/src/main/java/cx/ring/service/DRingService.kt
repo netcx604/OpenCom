@@ -98,6 +98,16 @@ class DRingService : Service() {
         mDisposableBag.add(mPreferencesService.settingsSubject.subscribe { settings: Settings ->
             showSystemNotification(settings)
         })
+        // Ensure the foreground notification is active immediately, including when Android
+        // restarts the service after a process kill (START_STICKY) without any Activity having
+        // touched PreferencesService.settings yet. Reading settings also initializes the
+        // BehaviorSubject so the subscription above replays the current value.
+        try {
+            showSystemNotification(mPreferencesService.settings)
+        } catch (e: Exception) {
+            Log.e(TAG, "Cannot show initial foreground notification", e)
+        }
+        DaemonKeepAlive.schedule(this)
         JamiApplication.from(this)?.bindDaemon()
     }
 
@@ -109,6 +119,13 @@ class DRingService : Service() {
         mHardwareService.unregisterCameraDetectionCallback()
         mDisposableBag.clear()
         isRunning = false
+        isForeground = false
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.i(TAG, "onTaskRemoved(): scheduling short keepalive")
+        DaemonKeepAlive.schedule(this, 5_000L)
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun showSystemNotification(settings: Settings) {
@@ -119,10 +136,13 @@ class DRingService : Service() {
                 } else {
                     startForeground(NOTIFICATION_ID, mNotificationService.serviceNotification as Notification)
                 }
+                isForeground = true
             } else {
                 stopForeground(STOP_FOREGROUND_REMOVE)
+                isForeground = false
             }
         } catch (e: Exception) {
+            isForeground = false
             Log.e(TAG, "Can't start or stop foreground service: ${e.message}")
         }
     }
@@ -139,7 +159,14 @@ class DRingService : Service() {
         if (!::mDaemonService.isInitialized || !RuntimeServiceGuard.canInitialize(this)) {
             return RuntimeServiceGuard.rejectStart(this, startId)
         }
-        // Log.i(TAG, "onStartCommand ${intent?.action} $flags $startId");
+        // Re-apply the foreground notification on every start; a START_STICKY restart or an
+        // explicit keepalive start must never leave the service running without FGS status.
+        try {
+            showSystemNotification(mPreferencesService.settings)
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot ensure foreground notification", e)
+        }
+        DaemonKeepAlive.schedule(this)
         if (intent != null) {
             parseIntent(intent)
         }
@@ -302,6 +329,7 @@ class DRingService : Service() {
         const val KEY_TRANSFER_ID = "transferId"
         const val KEY_TEXT_REPLY = "textReply"
         private const val NOTIFICATION_ID = 1
-        var isRunning = false
+        @Volatile var isRunning = false
+        @Volatile var isForeground = false
     }
 }

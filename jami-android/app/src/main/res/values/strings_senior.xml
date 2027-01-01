@@ -219,4 +219,21 @@
     <string name="senior_group_call_max">Maximal %1$d Personen pro Gruppenanruf.</string>
     <string name="senior_group_call_with">Gruppe: %1$s</string>
     <string name="senior_group_call_more">+%1$d</string>
+    <string name="senior_battery_optimization_button">Akku-Optimierung ausschalten</string>
+    <string name="senior_fullscreen_intent_button">Anrufe im Sperrbildschirm erlauben</string>
+    <string name="senior_background_button">Hintergrund erlauben</string>
+    <string name="senior_background_settings">Akku &amp; Hintergrund</string>
+    <string name="senior_background_dialog_title">Anrufe im Hintergrund erlauben</string>
+    <string name="senior_background_battery_ok">Akku-Optimierung: aus (gut)</string>
+    <string name="senior_background_battery_bad">Akku-Optimierung: noch aktiv</string>
+    <string name="senior_background_fullscreen_ok">Anrufe im Sperrbildschirm: erlaubt</string>
+    <string name="senior_background_fullscreen_bad">Anrufe im Sperrbildschirm: nicht erlaubt</string>
+    <string name="senior_background_dialog_message_miui">Damit Anrufe und Kontaktanfragen auch nach Stunden im Hintergrund ankommen, sind auf Xiaomi/Redmi-Handys drei Einstellungen nötig:\n\n1. Autostart für OpenCom erlauben.\n2. Akku-Optimierung für OpenCom ausschalten (Akku: Keine Einschränkung).\n3. OpenCom in der letzten-App-Übersicht antippen und mit dem Schloss-Symbol sperren.\n\nEin Helfer sollte das einmal einstellen.</string>
+    <string name="senior_background_dialog_message_huawei">Damit Anrufe und Kontaktanfragen auch nach Stunden im Hintergrund ankommen, sind auf Huawei/Honor-Handys drei Einstellungen nötig:\n\n1. App-Start-Verwaltung: OpenCom auf „Manuell verwalten“ stellen und Auto-Start, Sekundärer Start sowie „Im Hintergrund ausführen“ erlauben.\n2. Akku-Optimierung für OpenCom ausschalten.\n3. OpenCom in der letzten-App-Übersicht mit dem Schloss-Symbol sperren (falls vorhanden).\n\nEin Helfer sollte das einmal einstellen.</string>
+    <string name="senior_background_dialog_message_other">Damit Anrufe und Kontaktanfragen auch nach Stunden im Hintergrund ankommen:\n\n1. Akku-Optimierung für OpenCom ausschalten.\n2. Falls vorhanden: Autostart und Hintergrund-Ausführung in den Handy-Einstellungen erlauben.\n3. Anrufe im Sperrbildschirm erlauben.</string>
+    <string name="senior_background_open_battery">Akku-Einstellungen öffnen</string>
+    <string name="senior_background_open_autostart">Autostart erlauben</string>
+    <string name="senior_background_open_app_start">App-Start erlauben</string>
+    <string name="senior_background_done">Fertig</string>
+    <string name="senior_background_later">Später</string>
 </resources>
