@@ -409,3 +409,36 @@ APKs:
   SHA-256 98affe3017af49bd843a55f46850c23e8c24d3edb9a34d34ed5e6aabc2dd2202
 - /tmp/opencode/OpenCom-528-x86_64-release.apk:
   SHA-256 0e88be0f6bda8bc2ef6587f3bbed10f1f3dea0024fea9d28c03f9222084419dc
+
+
+================================================================================
+NACHTRAG: Version 529 / 20270101-07 – Kontakt-Kachel wieder kompakt
+================================================================================
+Problem:
+- Nach dem Font-Fix (528) war die grüne Kontakt-Kachel dauerhaft 132 dp hoch
+  (XML android:minHeight gewann gegen wrap_content; MaterialButton.minHeight
+  ist TextView-Mindesthöhe, nicht View.minimumHeight). Auch kompakte Footer-
+  Buttons waren auf 64 statt 48 dp gewachsen.
+
+Änderungen:
+- Kontakt-Kachel: XML minHeight 132dp -> 64dp, Padding zurück auf 4dp;
+  Code setzt View.minimumHeight=64dp.
+- XML-minHeight der kompakt gesteuerten Home-Buttons entfernt; kompakte
+  Mindesthöhen (Hilfe 52, Fußbuttons 48, Name/Retry 60, Hinzufügen 64) werden
+  per minimumHeight gesetzt, Höhe bleibt wrap_content (wächst bei großer Schrift).
+
+Tests (nudgebox 320x640, font_scale 1.0 und 2.0):
+- font_scale 1.0: Kontakt-Kachel 64 px (vorher 132), "Kontakte bearbeiten" 48 px,
+  "Hilfe" 52 px, kompakte Fußzeile wiederhergestellt.
+- font_scale 2.0 (effektiv 1.3x): Kontakt-Kachel 64 px, Text "Oma / Anrufen"
+  vollständig lesbar; "Letzte Anrufe" 48 px; "Meine Nummer" zweizeilig 58 px;
+  nichts abgeschnitten.
+- Unit-Tests: 199 Tests, 196 grün, 3 bekannte Fehler (2x ContactListShareActivityTest,
+  1x PortableSettingsBackupTest Java-21-Umgebung).
+
+APKs:
+- VersionCode 529 / VersionName 20270101-07, v2-signiert, FCM aktiv.
+- OpenCom-release-arm64.apk / OpenCom-release-arm64-529.apk:
+  SHA-256 6c2601297e9c8fdc2f966ea71e221c0f424d6f9f1f70719c649558fc54d45b44
+- /tmp/opencode/OpenCom-529-x86_64-release.apk:
+  SHA-256 d6ac9fc916a5f5ed86f28214a91b5d23107de15e6076468dfc80ffad9f0b6835

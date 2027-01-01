@@ -2,7 +2,7 @@
 
 Basis: `/home/noah/Dokumente/App/Plan.txt` (Stand 26.12.2026)
 
-## Aktueller Stand (Version 528 / 20270101-06)
+## Aktueller Stand (Version 529 / 20270101-07)
 
 **Zweck:** Einfache Sprachkommunikation zwischen Oma und Opa im umgebauten VW Caddy (Rollstuhl-Einstieg über den Kofferraum), ohne dass der Anrufton über Android Auto läuft. Die App ist bewusst als sehr einfache Telefon-Oberfläche gebaut, nicht als allgemeine Jami-App.
 
@@ -13,8 +13,8 @@ Basis: `/home/noah/Dokumente/App/Plan.txt` (Stand 26.12.2026)
 - **Dialoge/Begriffe:** „Meine Nummer“ (Kurz-Nummer, QR-Code, Kopieren/Teilen, Name ändern), **„Helfer-Einstellungen“** für Sprache, Akku & Hintergrund, Gerät wechseln. Keine technischen „ID“-Bezeichnungen mehr in der Oberfläche (DE + EN angepasst).
 - **Große Systemschrift:** Die Senior-Activities begrenzen die effektive System-Schriftgröße auf max. 1,3× (die App bringt bereits sehr große Basisschrift mit). Alle Home-, Hilfe-, Anruf-, NFC-/QR-Buttons und Dialoge nutzen `wrap_content`/`minHeight` statt fester Höhen; Labels dürfen umbrechen. Auf Emulatoren mit Systemschrift 2,0× bleiben alle Texte lesbar und ungekürzt.
 - **Hintergrund/Push:** **FCM ist im Release-Build aktiv.** `jami-android/app/google-services.json` liegt lokal (per `.gitignore` nicht im Git) mit der zum öffentlichen Jami-Proxy passenden Firebase-Konfiguration (offizielles Jami-Projekt `gnu-ring`, Vorlage `google-services.json.example`). Auf Geräten mit Google Play Services wird ein echtes FCM-Token erzeugt und an den DHT-Proxy gemeldet; Push-Wakeups wecken die App aus dem Hintergrund (auch nach Prozess-Kill) und reaktivieren die Konten. Geräte ohne Google Play Services (z. B. Huawei ohne GMS) nutzen weiterhin den Foreground-Service-/Keepalive-Fallback; ebenso ein frischer Clone ohne `google-services.json`. OEM-Erkennung nur für Akku-/Autostart-Hinweise.
-- **Aktuelle APKs:** `OpenCom-release-arm64.apk` / `OpenCom-release-arm64-528.apk`, SHA-256 `98affe3017af49bd843a55f46850c23e8c24d3edb9a34d34ed5e6aabc2dd2202`; x86_64-Test `/tmp/opencode/OpenCom-528-x86_64-release.apk`, SHA-256 `0e88be0f6bda8bc2ef6587f3bbed10f1f3dea0024fea9d28c03f9222084419dc`.
-- **App-Commit:** `0df619b` (Version 528); Detailbericht: `TESTBERICHT-2027-01-01.txt`.
+- **Aktuelle APKs:** `OpenCom-release-arm64.apk` / `OpenCom-release-arm64-529.apk`, SHA-256 `6c2601297e9c8fdc2f966ea71e221c0f424d6f9f1f70719c649558fc54d45b44`; x86_64-Test `/tmp/opencode/OpenCom-529-x86_64-release.apk`, SHA-256 `d6ac9fc916a5f5ed86f28214a91b5d23107de15e6076468dfc80ffad9f0b6835`.
+- **App-Commit:** `233b503` (Version 529); Detailbericht: `TESTBERICHT-2027-01-01.txt`.
 - **GitHub:** `https://github.com/netcx604/OpenCom` (Branch `main`); dort liegen jetzt auch das OpenCom-`README.md` und die Doku unter `docs/` (`docs/OPENCOM.md`, Testberichte, Upstream-Jami-README).
 
 > Hinweis: Die folgenden Abschnitte sind chronologische Entwicklungsnotizen. Ältere Bezeichnungen (z. B. „Meine ID zeigen“, „Kontakte verwalten“, „Bereit“) und frühere „kein FCM“-Aussagen beschreiben den Stand ihrer jeweiligen Version; maßgeblich ist der aktuelle Stand oben sowie die Abschnitte zu Version 525 und 526 am Ende.
@@ -694,3 +694,14 @@ Der zweite Versuch scheiterte im OpenDHT-Contrib-Build: Das systemweite CMake 4.
   - Anrufansicht (eingehend und ausgehend) auf beiden Emulatoren: Status, Name, „Annehmen“/„Ablehnen“/„Auflegen“ vollständig sichtbar.
   - Unit-Tests: 199 Tests, 196 grün, dieselben 3 bekannten Fehler (2× `ContactListShareActivityTest`, 1× `PortableSettingsBackupTest` Java-21-Umgebung).
 - **APKs:** VersionCode 528 / VersionName 20270101-06, v2-signiert, inkl. FCM-Konfiguration. ARM64: `OpenCom-release-arm64.apk` / `OpenCom-release-arm64-528.apk`, SHA-256 `98affe3017af49bd843a55f46850c23e8c24d3edb9a34d34ed5e6aabc2dd2202`. x86_64-Test: `/tmp/opencode/OpenCom-528-x86_64-release.apk`, SHA-256 `0e88be0f6bda8bc2ef6587f3bbed10f1f3dea0024fea9d28c03f9222084419dc`.
+
+
+## Kontakt-Kachel wieder kompakt (Version 529 / 20270101-07)
+
+- **Ursache:** Bei der Umstellung auf `wrap_content` (Font-Fix 528) gewann das XML-`android:minHeight="132dp"` der Kontakt-Kachel gegen die bisherige feste 64-dp-Höhe. Außerdem setzten die kompakten Footer-Buttons ebenfalls auf 64 statt 48 dp. `MaterialButton.minHeight` ist zudem die TextView-Mindesthöhe, nicht die View-Mindesthöhe (`minimumHeight`), weshalb der Code-Wert nicht griff.
+- **Fix:** Kontakt-Kachel auf `minHeight=64dp` und Padding 4 dp zurückgesetzt; bei den vom Kompakt-Layout gesteuerten Home-Buttons wurde das XML-`minHeight` entfernt und die kompakten Mindesthöhen (48/52/60/64 dp) über `View.minimumHeight` gesetzt. Bei großer Schrift wachsen die Buttons weiterhin per `wrap_content` mit, bleiben aber im Normalzustand wieder so kompakt wie vor 528.
+- **Tests (nudgebox 320×640, Schrift `font_scale` 1,0 und 2,0):**
+  - `font_scale=1.0`: Kontakt-Kachel 64 px (vorher 132 px), „Kontakte bearbeiten“ 48 px, „Hilfe“ 52 px, „Kontakt hinzufügen“/Fußzeile wieder wie im kompakten Layout.
+  - `font_scale=2.0` (effektiv 1,3×): Kontakt-Kachel 64 px und vollständig lesbar („Oma / Anrufen“), „Letzte Anrufe“ 48 px, „Meine Nummer“ bricht zweizeilig auf 58 px um, kein Text abgeschnitten.
+  - Unit-Tests: 199 Tests, 196 grün, dieselben 3 bekannten Umgebungsfehler.
+- **APKs:** VersionCode 529 / VersionName 20270101-07, v2-signiert, FCM aktiv. ARM64: `OpenCom-release-arm64.apk` / `OpenCom-release-arm64-529.apk`, SHA-256 `6c2601297e9c8fdc2f966ea71e221c0f424d6f9f1f70719c649558fc54d45b44`. x86_64-Test: `/tmp/opencode/OpenCom-529-x86_64-release.apk`, SHA-256 `d6ac9fc916a5f5ed86f28214a91b5d23107de15e6076468dfc80ffad9f0b6835`.
