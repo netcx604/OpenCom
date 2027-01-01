@@ -4,7 +4,7 @@
     android:id="@+id/senior_contact_button"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:minHeight="132dp"
+    android:minHeight="64dp"
     android:insetTop="0dp"
     android:insetBottom="0dp"
     android:paddingStart="24dp"

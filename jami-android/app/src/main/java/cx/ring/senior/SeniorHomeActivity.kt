@@ -1286,9 +1286,9 @@ class SeniorHomeActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(if (compactHomeLayout) 8 else 16) }
         if (compactHomeLayout) {
-            button.minHeight = dp(64)
+            button.minimumHeight = dp(64)
             button.textSize = 22f
-            button.setPadding(dp(16), dp(6), dp(16), dp(6))
+            button.setPadding(dp(16), dp(4), dp(16), dp(4))
             button.iconSize = dp(28)
             button.iconPadding = dp(10)
             button.cornerRadius = dp(18)
