@@ -93,6 +93,8 @@ class SeniorHelpActivity : AppCompatActivity() {
     private fun buildHelpContent() {
         val content = binding?.seniorHelpContent ?: return
         content.removeAllViews()
+        // Keep the helper contact at the top so it is easy to find and configure.
+        addHelperCard(content)
         addHelpSection(content, R.string.senior_help_call_title, R.string.senior_help_call_text)
         addHelpSection(content, R.string.senior_help_incoming_title, R.string.senior_help_incoming_text)
         addHelpSection(content, R.string.senior_help_active_title, R.string.senior_help_active_text)
@@ -103,7 +105,6 @@ class SeniorHelpActivity : AppCompatActivity() {
         addHelpSection(content, R.string.senior_help_contacts_title, R.string.senior_help_contacts_text)
         addHelpSection(content, R.string.senior_help_setup_title, R.string.senior_help_setup_text)
         addHelpSection(content, R.string.senior_help_emergency_title, R.string.senior_help_emergency_text)
-        addHelperCard(content)
     }
 
     private fun addHelpSection(content: LinearLayout, titleRes: Int, bodyRes: Int) {

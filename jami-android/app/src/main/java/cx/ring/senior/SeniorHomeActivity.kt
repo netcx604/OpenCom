@@ -250,7 +250,7 @@ class SeniorHomeActivity : AppCompatActivity() {
             )
             val b = binding ?: return@setOnApplyWindowInsetsListener insets
             val side = dp(if (compactHomeLayout) 12 else 20)
-            b.seniorTitle.updatePadding(
+            b.seniorHeader.updatePadding(
                 left = side,
                 top = bars.top + dp(if (compactHomeLayout) 4 else 16),
                 right = side,
@@ -386,7 +386,10 @@ class SeniorHomeActivity : AppCompatActivity() {
         compactHomeLayout = true
         val side = dp(12)
         b.seniorTitle.textSize = 28f
-        b.seniorTitle.setPadding(side, dp(4), side, 0)
+        // On narrow screens keep the centered title clear of the Hilfe button in the corner.
+        if (resources.configuration.screenWidthDp < 360) {
+            b.seniorTitle.setPadding(0, 0, dp(80), 0)
+        }
         b.seniorSubtitle.textSize = 20f
         b.seniorSubtitle.setPadding(side, 0, side, 0)
         b.seniorStatus.textSize = 19f
@@ -409,19 +412,23 @@ class SeniorHomeActivity : AppCompatActivity() {
         b.seniorRemoveContact.textSize = 19f
         b.seniorCallHistory.textSize = 18f
         b.seniorShowId.textSize = 18f
-        b.seniorHelp.textSize = 18f
+        b.seniorHelp.textSize = 20f
         b.seniorCallHistory.maxLines = 1
         b.seniorShowId.maxLines = 1
         b.seniorHelp.maxLines = 1
         b.seniorCallHistory.setPadding(dp(8), 0, dp(8), 0)
         b.seniorShowId.setPadding(dp(8), 0, dp(8), 0)
-        b.seniorHelp.setPadding(dp(8), 0, dp(8), 0)
+        b.seniorHelp.setPadding(dp(10), 0, dp(10), 0)
         b.seniorAddContact.cornerRadius = dp(18)
         b.seniorGroupCall.cornerRadius = dp(16)
         b.seniorRemoveContact.cornerRadius = dp(16)
         b.seniorCallHistory.cornerRadius = dp(16)
         b.seniorShowId.cornerRadius = dp(16)
-        b.seniorHelp.cornerRadius = dp(16)
+        b.seniorHelp.cornerRadius = dp(18)
+        b.seniorHelp.layoutParams?.let { lp ->
+            lp.height = dp(52)
+            b.seniorHelp.layoutParams = lp
+        }
         fun setButtonHeight(v: View, heightDp: Int, topMarginDp: Int) {
             val lp = v.layoutParams as? LinearLayout.LayoutParams ?: return
             lp.height = dp(heightDp)
@@ -441,7 +448,6 @@ class SeniorHomeActivity : AppCompatActivity() {
             rowLp.topMargin = dp(4)
             row.layoutParams = rowLp
         }
-        setButtonHeight(b.seniorHelp, 48, 4)
         (b.seniorAddContact.parent as? LinearLayout)?.setPadding(side, dp(4), side, dp(8))
         (b.seniorEmptyHint.parent as? View)?.setPadding(side, dp(8), side, dp(8))
         b.seniorEmptyHint.textSize = 21f
@@ -1078,6 +1084,7 @@ class SeniorHomeActivity : AppCompatActivity() {
         b.seniorInvitationsContainer.removeAllViews()
         b.seniorContactsContainer.removeAllViews()
         b.seniorEmptyHint.isVisible = true
+        b.seniorAddContact.isVisible = true
         b.seniorRemoveContact.isVisible = false
         b.seniorGroupCall.isVisible = false
         contactDisplayNames.clear()
@@ -1103,7 +1110,9 @@ class SeniorHomeActivity : AppCompatActivity() {
         } catch (e: Exception) {
             emptyList()
         }
-        b.seniorRemoveContact.isVisible = contacts.isNotEmpty()
+        val hasContacts = contacts.isNotEmpty()
+        b.seniorAddContact.isVisible = !hasContacts
+        b.seniorRemoveContact.isVisible = hasContacts
         b.seniorGroupCall.isVisible = contacts.size >= 2
         val pendingShown = pending.take(pendingVisibleLimit)
         val contactsShown = contacts.take(contactVisibleLimit)
@@ -2685,10 +2694,13 @@ class SeniorHomeActivity : AppCompatActivity() {
             }
             .sortedWith(compareBy<Contact> { sortNameFor(account, it).lowercase() }
                 .thenBy { it.uri.rawRingId })
-        if (contacts.isEmpty()) return
         val container = dialogContainer()
         var dialog: AlertDialog? = null
         addDialogTitle(container, getString(R.string.senior_select_contact_title))
+        addDialogButton(container, getString(R.string.senior_add_contact), R.color.senior_primary, 78f, 25f) {
+            dialog?.dismiss()
+            showAddContactNearbyDialog()
+        }
         for (contact in contacts.take(limit)) {
             val id = contact.uri.rawRingId
             val name = contactDisplayNames[id]
@@ -2857,7 +2869,7 @@ class SeniorHomeActivity : AppCompatActivity() {
             getString(R.string.senior_id_dialog_copy), R.color.senior_primary,
             {
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("OpenCom-ID", displayId))
+                clipboard.setPrimaryClip(ClipData.newPlainText("OpenCom-Nummer", displayId))
                 Toast.makeText(this, R.string.senior_id_copied, Toast.LENGTH_SHORT).show()
             },
             getString(R.string.senior_id_dialog_share), R.color.senior_primary,
@@ -2869,19 +2881,34 @@ class SeniorHomeActivity : AppCompatActivity() {
                 startActivity(Intent.createChooser(share, getString(R.string.senior_share_chooser)))
             }
         )
-        addDialogButton(container, getString(R.string.senior_language_change), R.color.senior_primary, 66f, 23f) {
+        addDialogButton(container, getString(R.string.senior_helper_settings), R.color.senior_primary, 72f, 23f) {
+            dialog?.dismiss()
+            showHelperSettingsDialog()
+        }
+        addDialogButton(container, getString(R.string.senior_id_dialog_close), R.color.senior_neutral, 72f, 24f) {
+            dialog?.dismiss()
+        }
+        dialog = showSeniorDialog(container)
+    }
+
+    private fun showHelperSettingsDialog() {
+        val container = dialogContainer()
+        var dialog: AlertDialog? = null
+        addDialogTitle(container, getString(R.string.senior_helper_settings_title))
+        addDialogText(container, getString(R.string.senior_helper_settings_message), 8)
+        addDialogButton(container, getString(R.string.senior_language_change), R.color.senior_primary, 72f, 23f) {
             dialog?.dismiss()
             showLanguageDialog(false)
         }
-        addDialogButton(container, getString(R.string.senior_background_settings), R.color.senior_primary, 66f, 23f) {
+        addDialogButton(container, getString(R.string.senior_background_settings), R.color.senior_primary, 72f, 23f) {
             dialog?.dismiss()
             showBackgroundReliabilityDialog()
         }
-        addDialogButton(container, getString(R.string.senior_device_change), R.color.senior_primary, 66f, 23f) {
+        addDialogButton(container, getString(R.string.senior_device_change), R.color.senior_primary, 72f, 23f) {
             dialog?.dismiss()
             showDeviceChangeDialog()
         }
-        addDialogButton(container, getString(R.string.senior_id_dialog_close), R.color.senior_neutral, 62f, 21f) {
+        addDialogButton(container, getString(R.string.senior_help_back), R.color.senior_neutral, 68f, 22f) {
             dialog?.dismiss()
         }
         dialog = showSeniorDialog(container)

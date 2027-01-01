@@ -8,18 +8,45 @@
     android:clipToPadding="false"
     android:orientation="vertical">
 
-    <TextView
-        android:id="@+id/senior_title"
+    <FrameLayout
+        android:id="@+id/senior_header"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center"
         android:paddingStart="20dp"
-        android:paddingTop="16dp"
-        android:paddingEnd="20dp"
-        android:text="@string/senior_app_title"
-        android:textColor="@color/senior_text"
-        android:textSize="36sp"
-        android:textStyle="bold" />
+        android:paddingTop="12dp"
+        android:paddingEnd="20dp">
+
+        <TextView
+            android:id="@+id/senior_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:text="@string/senior_app_title"
+            android:textColor="@color/senior_text"
+            android:textSize="36sp"
+            android:textStyle="bold" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/senior_help"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="56dp"
+            android:layout_gravity="end|center_vertical"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="84dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="@string/senior_help_button"
+            android:textAllCaps="false"
+            android:textColor="@color/senior_orange"
+            android:textSize="22sp"
+            android:textStyle="bold"
+            app:cornerRadius="20dp"
+            app:strokeColor="@color/senior_orange"
+            app:strokeWidth="2.5dp" />
+    </FrameLayout>
 
     <TextView
         android:id="@+id/senior_subtitle"
@@ -293,21 +320,5 @@
                 app:strokeColor="@color/senior_primary"
                 app:strokeWidth="2dp" />
         </LinearLayout>
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/senior_help"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="match_parent"
-            android:layout_height="60dp"
-            android:layout_marginTop="8dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:text="@string/senior_help_button"
-            android:textAllCaps="false"
-            android:textColor="@color/senior_primary"
-            android:textSize="22sp"
-            app:cornerRadius="20dp"
-            app:strokeColor="@color/senior_primary"
-            app:strokeWidth="2dp" />
     </LinearLayout>
 </LinearLayout>
