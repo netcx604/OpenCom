@@ -225,18 +225,8 @@ class SeniorHomeActivity : AppCompatActivity() {
             return
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        try {
-            val settings = mPreferencesService.settings
-            if (!settings.enablePermanentService || !settings.runOnStartup) {
-                mPreferencesService.settings = settings.copy(
-                    enablePermanentService = true,
-                    runOnStartup = true,
-                    enablePushNotifications = false
-                )
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Cannot update senior preferences", e)
-        }
+        // Connection mode (FCM push vs. persistent foreground service) is chosen in
+        // JamiApplicationNoPush based on Google Play services/Firebase availability.
         SeniorSecureStore.migrate(this)
         JamiApplication.instance?.startDaemon(this)
         binding = ActivitySeniorHomeBinding.inflate(layoutInflater)
@@ -1039,6 +1029,7 @@ class SeniorHomeActivity : AppCompatActivity() {
                 details[ConfigKey.PROXY_ENABLED.key] = AccountConfig.TRUE_STR
                 details[ConfigKey.DHT_PUBLIC_IN.key] = AccountConfig.FALSE_STR
                 details[ConfigKey.VIDEO_ENABLED.key] = AccountConfig.FALSE_STR
+                addPushDetailsIfAvailable(details)
                 val defaultRingtone = File(filesDir, "ringtones/default.opus")
                 if (defaultRingtone.exists()) {
                     details[ConfigKey.RINGTONE_PATH.key] = defaultRingtone.absolutePath
@@ -1051,6 +1042,7 @@ class SeniorHomeActivity : AppCompatActivity() {
                 creatingAccount = false
                 accountCreationFailed = false
                 mAccountService.currentAccount = account
+                applyPushConfigToAccounts()
                 renderedKey = null
                 refreshUi()
             }, { e ->
@@ -1061,6 +1053,23 @@ class SeniorHomeActivity : AppCompatActivity() {
                 refreshUi()
             })
         mDisposable.add(d)
+    }
+
+    private fun addPushDetailsIfAvailable(details: MutableMap<String, String>) {
+        val app = JamiApplication.instance ?: return
+        if (!app.isPushAvailable || !mPreferencesService.settings.enablePushNotifications) return
+        val token = app.pushToken ?: return
+        details[ConfigKey.PROXY_PUSH_TOKEN.key] = token.first
+        details[ConfigKey.PROXY_PUSH_TOPIC.key] = token.second
+        details[ConfigKey.PROXY_PUSH_PLATFORM.key] = app.pushPlatform
+    }
+
+    private fun applyPushConfigToAccounts() {
+        val app = JamiApplication.instance ?: return
+        val token = app.pushToken ?: return
+        if (mPreferencesService.settings.enablePushNotifications) {
+            mAccountService.setPushNotificationConfig(token.first, token.second, app.pushPlatform)
+        }
     }
 
     private fun clearContacts() {
@@ -3133,6 +3142,7 @@ class SeniorHomeActivity : AppCompatActivity() {
                     details[ConfigKey.PROXY_ENABLED.key] = AccountConfig.TRUE_STR
                     details[ConfigKey.DHT_PUBLIC_IN.key] = AccountConfig.FALSE_STR
                     details[ConfigKey.VIDEO_ENABLED.key] = AccountConfig.FALSE_STR
+                    addPushDetailsIfAvailable(details)
                     if (defaultRingtone.exists()) {
                         details[ConfigKey.RINGTONE_PATH.key] = defaultRingtone.absolutePath
                     }
@@ -3162,6 +3172,7 @@ class SeniorHomeActivity : AppCompatActivity() {
                         return@subscribe
                     }
                     mAccountService.currentAccount = account
+                    applyPushConfigToAccounts()
                     if (!oldAccountId.isNullOrBlank() && oldAccountId != account.accountId) {
                         try {
                             mAccountService.removeAccount(oldAccountId)

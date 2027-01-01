@@ -164,13 +164,13 @@ class SeniorHelpActivity : AppCompatActivity() {
         })
         val button = MaterialButton(this).apply {
             isAllCaps = false
-            textSize = 23f
+            textSize = 21f
             setTextColor(Color.WHITE)
             backgroundTintList = ColorStateList.valueOf(getColor(R.color.senior_primary))
-            cornerRadius = dp(20)
-            minimumHeight = dp(70)
+            cornerRadius = dp(18)
+            minimumHeight = dp(58)
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -398,20 +398,22 @@ class SeniorHelpActivity : AppCompatActivity() {
         textSizeSp: Float = 24f,
         onClick: () -> Unit
     ) {
+        val effectiveHeight = (heightDp * 0.85f).coerceAtLeast(52f)
+        val effectiveTextSize = (textSizeSp * 0.9f).coerceAtLeast(19f)
         val button = MaterialButton(this).apply {
             text = label
             isAllCaps = false
-            textSize = textSizeSp
+            textSize = effectiveTextSize
             setTextColor(Color.WHITE)
             backgroundTintList = ColorStateList.valueOf(getColor(colorRes))
-            cornerRadius = dp(22)
-            minimumHeight = dp(heightDp.toInt())
+            cornerRadius = dp(18)
+            minimumHeight = dp(effectiveHeight.toInt())
             gravity = Gravity.CENTER
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setPadding(dp(14), dp(7), dp(14), dp(7))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
+            ).apply { topMargin = dp(10) }
             setOnClickListener { onClick() }
         }
         container.addView(button)

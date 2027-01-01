@@ -1,5 +1,7 @@
 package cx.ring.service
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -23,8 +25,28 @@ class PushForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(NOTIF_CHANNEL_PUSH_SYNC) != null) return
+        manager.createNotificationChannel(
+            NotificationChannel(
+                NOTIF_CHANNEL_PUSH_SYNC,
+                getString(R.string.notif_channel_reconnect),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                lockscreenVisibility = android.app.Notification.VISIBILITY_SECRET
+                enableLights(false)
+                enableVibration(false)
+                setShowBadge(false)
+                setSound(null, null)
+            }
+        )
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!RuntimeServiceGuard.canInitialize(this)) return RuntimeServiceGuard.rejectStart(this, startId)
+        ensureNotificationChannel()
         val notification = NotificationCompat.Builder(this, NOTIF_CHANNEL_PUSH_SYNC)
             .setContentTitle(getString(R.string.notif_reconnect_title))
             .setSmallIcon(R.drawable.ic_ring_logo_white)

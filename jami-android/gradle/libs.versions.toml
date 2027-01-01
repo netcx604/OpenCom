@@ -4,6 +4,9 @@ kotlin = "2.4.21"
 hilt = "2.60.1"
 ksp = "2.3.6"
 protobufPlugin = "0.10.1"
+googleServices = "4.6.0"
+firebaseMessaging = "26.0.2"
+playServicesBase = "18.11.1"
 
 coreKtx = "1.19.1"
 appcompat = "1.8.0"
@@ -114,6 +117,8 @@ gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version = "1.1.0" }
 nanohttpd = { group = "org.nanohttpd", name = "nanohttpd", version.ref = "nanohttpd" }
 kotlin-stdlib = { group = "org.jetbrains.kotlin", name = "kotlin-stdlib", version.ref = "kotlin" }
+firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging", version.ref = "firebaseMessaging" }
+play-services-base = { group = "com.google.android.gms", name = "play-services-base", version.ref = "playServicesBase" }
 
 
 [plugins]
@@ -121,3 +126,4 @@ android-application = { id = "com.android.application", version.ref = "agp" }
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 protobuf = { id = "com.google.protobuf", version.ref = "protobufPlugin" }
+google-services = { id = "com.google.gms.google-services", version.ref = "googleServices" }

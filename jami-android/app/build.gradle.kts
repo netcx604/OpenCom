@@ -27,6 +27,12 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// Firebase/FCM is optional at build time: without a real google-services.json the app
+// still builds and automatically falls back to the persistent foreground service.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
     namespace = "cx.ring"
     compileSdk = 37
@@ -36,8 +42,8 @@ android {
         applicationId = opencomApplicationId
         minSdk = 26
         targetSdk = 37
-        versionCode = (project.findProperty("opencomVersionCode") as String?)?.toIntOrNull() ?: 524
-        versionName = (project.findProperty("opencomVersionName") as String?) ?: "20270101-02"
+        versionCode = (project.findProperty("opencomVersionCode") as String?)?.toIntOrNull() ?: 525
+        versionName = (project.findProperty("opencomVersionName") as String?) ?: "20270101-03"
         buildConfigField("boolean", "SENIOR_MODE", opencomSenior.toString())
         buildConfigField("boolean", "OPENCOM_RELEASE_BEHAVIOR", "true")
         manifestPlaceholders["opencomLabel"] = "@string/app_name"
@@ -261,6 +267,15 @@ dependencies {
     // RxAndroid
     implementation(libs.rxandroid)
     implementation(libs.rxjava)
+
+    // Push: FCM used automatically on devices with Google Play services; other devices
+    // use the persistent foreground service fallback.
+    implementation(libs.firebase.messaging) {
+        exclude(group = "com.google.firebase", module = "firebase-analytics")
+        exclude(group = "com.google.firebase", module = "firebase-core")
+        exclude(group = "com.google.firebase", module = "firebase-measurement-connector")
+    }
+    implementation(libs.play.services.base)
 
     // OpenStreetMap
     implementation(libs.osmdroid)

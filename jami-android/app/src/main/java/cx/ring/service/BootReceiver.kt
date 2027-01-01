@@ -33,6 +33,10 @@ class BootReceiver : BroadcastReceiver() {
         // Re-arm the periodic daemon safety net on boot and after app updates, even if the
         // short boot sync below cannot start the foreground service right away.
         DaemonKeepAlive.schedule(context)
+        if (cx.ring.services.PushSettings.isPushModeEnabled(context)) {
+            Log.i(TAG, "Push mode active; skipping persistent boot daemon start")
+            return
+        }
         if (Intent.ACTION_BOOT_COMPLETED == action || Intent.ACTION_REBOOT == action || Intent.ACTION_MY_PACKAGE_REPLACED == action) {
             try {
                 if (context.getSharedPreferences(SharedPreferencesServiceImpl.PREFS_SETTINGS, Context.MODE_PRIVATE)

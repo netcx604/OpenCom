@@ -123,6 +123,17 @@ abstract class JamiApplication : Application() {
     abstract val pushToken: Pair<String, String>?
     abstract val pushPlatform: String
 
+    /**
+     * True when this device has working Google Play services and Firebase/FCM is configured,
+     * so OpenCom can rely on push instead of the permanent foreground service.
+     */
+    open val isPushAvailable: Boolean
+        get() = false
+
+    /** True when Google Play services are usable and Firebase is configured (token may still load). */
+    open val isPushCapable: Boolean
+        get() = isPushAvailable
+
     open fun activityInit(activityContext: Context) {}
 
     protected open fun onRuntimeReady() {}

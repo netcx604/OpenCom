@@ -20,6 +20,22 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
     <application
         android:name=".application.JamiApplicationNoPush"
-        tools:ignore="GoogleAppIndexingWarning,UnusedAttribute" />
+        tools:ignore="GoogleAppIndexingWarning,UnusedAttribute">
+
+        <service
+            android:name=".services.JamiFirebaseMessagingService"
+            android:exported="false"
+            android:stopWithTask="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name="cx.ring.service.PushForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|remoteMessaging" />
+
+    </application>
 
 </manifest>

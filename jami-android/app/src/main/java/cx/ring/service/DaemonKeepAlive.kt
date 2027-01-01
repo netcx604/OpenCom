@@ -46,6 +46,9 @@ object DaemonKeepAlive {
     private const val REQUEST_CODE = 0x0C0C
 
     fun isEnabled(context: Context): Boolean {
+        // Push mode (Google Play services + FCM) does not keep a permanent connection;
+        // the keepalive safety net is only for the foreground-service fallback.
+        if (cx.ring.services.PushSettings.isPushModeEnabled(context)) return false
         if (BuildConfig.SENIOR_MODE) return true
         return context.getSharedPreferences(SharedPreferencesServiceImpl.PREFS_SETTINGS, Context.MODE_PRIVATE)
             .getBoolean("persistent_notif", false)
@@ -60,6 +63,15 @@ object DaemonKeepAlive {
             alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent(app))
         } catch (e: Exception) {
             Log.w(TAG, "Cannot schedule keepalive alarm", e)
+        }
+    }
+
+    fun cancel(context: Context) {
+        try {
+            val app = context.applicationContext
+            app.getSystemService(AlarmManager::class.java)?.cancel(pendingIntent(app))
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot cancel keepalive alarm", e)
         }
     }
 

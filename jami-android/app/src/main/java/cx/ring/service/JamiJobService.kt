@@ -33,6 +33,11 @@ class JamiJobService : JobService() {
             Handler(mainLooper).post { jobFinished(params, true) }
             return true
         }
+        if (cx.ring.services.PushSettings.isPushModeEnabled(this)) {
+            Log.i(TAG, "Push mode active; skipping periodic daemon sync")
+            Handler(mainLooper).post { jobFinished(params, false) }
+            return true
+        }
         Log.w(TAG, "onStartJob() $params")
         try {
             try {
