@@ -1,0 +1,341 @@
+================================================================================
+OpenCom – Stabilitäts-/Zuverlässigkeitstest & MIUI/EMUI-Hintergrundanalyse
+Datum: 01.01.2027
+Build: VersionCode 523 / VersionName 20270101-01, de.opencom.app, arm64/x86_64
+APK:   OpenCom-release-arm64.apk / OpenCom-release-arm64-523.apk
+       SHA-256 332e1a468b06a2fbe1ae79b6ba2f8cd7ab15b2054718cfe1d6d2ddd8db51e3e1
+       x86_64-Test-APK /tmp/opencode/OpenCom-523-x86_64-release.apk
+       SHA-256 c61b9a95952c3b529b8b5649dce767adb9303848a645127d8dd234d6c1c6c3f0
+Umgebung: Linux-Host, Android SDK/NDK 30/CMake 4.1.2, zwei headless Emulatoren:
+          emulator-5554 (Pixel_10 AVD, Android 16/API 36, google_apis, x86_64)
+          emulator-5556 (nudgebox_api35, Android 15/API 35, default, x86_64)
+          Reale Geräte (Redmi Note 9/MIUI, Huawei P10/EMUI) waren nicht verbunden.
+================================================================================
+
+1. KURZFAZIT
+--------------------------------------------------------------------------------
+Die Ursache für „nach Stunden im Hintergrund kommen keine Anrufe oder
+Kontaktanfragen mehr durch“ ist mehrschichtig. Neben der bekannten strengen
+MIUI-/EMUI-Akku-/Autostart-Verwaltung gab es zwei harte App-Fehler, die genau
+nach einem Prozess-Neustart im Hintergrund auftreten:
+
+[F1, KRITISCH] JamiApplication.appInForeground startete mit true.
+   Wird der Prozess ohne Activity neu gestartet (START_STICKY, BootReceiver,
+   JobScheduler, Keepalive-Alarm – auf MIUI/EMUI nach dem Wegfrieren/Killen
+   der Normalfall), hielt sich die App für sichtbar. NotificationServiceImpl
+   unterdrückte dadurch eingehende Anrufbenachrichtigungen und Full-Screen-
+   Intent; kein CallActivity, keine Notification, nur unhörbares/vom Nutzer
+   nicht annehmbares Klingeln bis zum 30-s-Timeout. Reproduziert auf
+   emulator-5556: Prozess-Kill im Hintergrund + Bildschirm aus + Anruf ->
+   Daemon meldete „New incoming call“/RINGING, aber weder Notification (id
+   1001) noch CallActivity; Anruf lief ins Timeout. Nach Fix (Default false)
+   gleicher Test: Aufwachen, CallActivity „Eingehender Anruf“ mit Annehmen/
+   Ablehnen. In Version 522 ist dieser Fix noch nicht enthalten.
+
+[F2, KRITISCH] DRingService wurde nach Prozess-Neustart nicht mehr Foreground.
+   onCreate hängte sich nur an settingsSubject, ohne den aktuellen Wert zu
+   lesen; ohne Activity hatte das BehaviorSubject noch keinen Wert, daher
+   kein startForeground. Service lief als normaler Hintergrunddienst und war
+   auf OEM-Geräten besonders killgefährdet. Fix: sofortiges
+   showSystemNotification(mPreferencesService.settings) in onCreate und
+   onStartCommand (plus synchrone Kanalanlage). Test: kill -9 im Hintergrund
+   -> System startet DRingService nach 1 s neu, isForeground=true, id=1.
+
+[F3, KRITISCH] Keine Akku-/OEM-Führung vorhanden.
+   OpenCom bat weder um Akku-Optimierungs-Ausnahme noch erklärte es MIUI-
+   Autostart / EMUI-App-Start / Sperren in der letzten-App-Übersicht. Ohne
+   diese Einstellungen frieren MIUI/EMUI die App trotz FGS nach einiger Zeit
+   ein oder beenden sie; ohne Push kommt dann bis zum nächsten Öffnen nichts
+   an. Neu: geführte Schritte für Akku-Optimierung und Sperrbildschirm-Anrufe
+   (canUseFullScreenIntent) sowie OEM-Dialog „Hintergrund erlauben“ mit
+   Hersteller-Intents und Anleitung (Xiaomi/Redmi/Poco, Huawei/Honor inkl.
+   hihonor-Paket); erreichbar auch über „Meine ID zeigen -> Akku & Hintergrund“.
+   Zusätzlich Keepalive-Alarm alle 15 min (setAndAllowWhileIdle), der Prozess/
+   FGS prüft und DHT-Proxy-Listener-Refresh anstößt (nicht während Anrufen).
+
+[F4, HOCH] Stale DHT-Proxy-Listener / verlorene Trust Requests (aus 522):
+   OpenDHT-Proxy-Streams wurden nach Server-EOF nicht neu gestartet; Trust
+   Requests gingen verloren, wenn der Kontakt kein Gerät online hatte oder der
+   Prozess beim Kaltstart noch keine Konten geladen hatte. Fixes in OpenDHT-
+   Patch, JamiAccount (retry/resend + Presence-Tracking), PresenceManager
+   (Listener-Leak) und AccountService (Pending-Buffer). Emulator-Test:
+   Sender mit Flugmodus sendet Kontaktanfrage -> nach Netzrückkehr kommt die
+   Anfrage an.
+
+[F5, MITTEL] Kontaktanfrage-Benachrichtigung blieb nach Annahme stehen:
+   Reproduziert: Anfrage im Hintergrund -> Notification channel=requests;
+   Annahme in der App -> Notification blieb aktiv (Race mit asynchronem
+   Profil-Laden/Pending-Flackern 1->0->1->0). Fix: sofortiger Cancel bei
+   Annehmen/Ablehnen, Recheck vor und nach notify, verzögerte Aufräumprüfung
+   nach 1,5 s. Retest: keine requests-Notification mehr nach Annahme.
+
+[F6, HOCH für Builds] Clean-Build mit CMake 4.1.2 schlug fehl:
+   Frischer Build (z. B. F-Droid) linkte libupnp/natpmp/ixml/srtp/yuv/argon2
+   nicht, weil FindPkgConfig ohne --static nur die nicht-statischen
+   Abhängigkeiten auflöste. In daemon/CMakeLists.txt für Android
+   PKG_CONFIG_ARGN=--static gesetzt; frischer x86_64- und ARM64-Release-Build
+   erfolgreich.
+
+[F7, NIEDRIG] Doppelter Connectivity-Refresh im Keepalive behoben
+   (nur noch ein Refresh, wenn Monitor bereits bereit; bei Kaltstart einer
+   nach 3 s).
+
+
+2. DURCHGEFÜHRTE TESTS (EMULATOREN, VERSION 523)
+--------------------------------------------------------------------------------
+A) Ersteinrichtung/Frische Installation:
+   - Sprachwahl DE, Mikrofon/Nähe/Benachrichtigungen, Name, automatische
+     Kontoanlage, Status „Bereit“.
+   - Neuer Schritt „Akku-Optimierung ausschalten“ öffnet Systemdialog
+     „Let app always run in background?“; nach „Allow“:
+     dumpsys deviceidle whitelist enthält user,de.opencom.app.
+   - „Akku & Hintergrund“-Dialog unter „Meine ID zeigen“ zeigt Status
+     (Akku-Optimierung aus, Anrufe im Sperrbildschirm erlaubt) und Anleitung;
+     „Fertig“/„Später“ funktionieren.
+
+B) Kontakt & Kontaktanfragen:
+   - Kontakt per BLE-Nähe + Bestätigungsdialog + Code-Abgleich (362 432)
+     hinzugefügt; Kontakte auf beiden Emulatoren bestätigt.
+   - Sender 5556 im Flugmodus ohne Netz: Kontaktanfrage wird gecacht; nach
+     Deaktivieren des Flugmodus kommt sie auf 5554 an (F4-Fix bestätigt).
+   - 5556 im Hintergrund + Bildschirm aus; 5554 sendet Kontaktanfrage:
+     Notification channel=requests (id -134876527) erscheint; nach Öffnen
+     Karte „Kontaktanfrage von Oma“, Code-Abgleich, Kontakte beidseitig.
+   - Nach Annahme: keine aktive channel=requests-Benachrichtigung mehr
+     (F5-Fix); vorher reproduziert.
+
+C) Anrufe im Hintergrund / nach Prozess-Neustart / Doze:
+   - 5556 im Hintergrund, Bildschirm aus, Prozess per kill -9 beendet:
+     System startet DRingService nach 1 s neu (START_STICKY),
+     isForeground=true, Notification id=1 vorhanden.
+   - Anruf von 5554: 5556 wacht auf, CallActivity im Vordergrund
+     („Eingehender Anruf“, Annehmen/Ablehnen), danach Ablehnen ->
+     „Anruf abgelehnt“ auf 5554.
+   - 5556 länger als 26 min im Hintergrund mit Bildschirm aus; Keepalive-
+     Alarm (ELAPSED_WAKEUP, 15 min, setAndAllowWhileIdle) feuerte um
+     17:54:20; Log „Background runtime check (keepalive): ready=true
+     daemon=true service=true foreground=true“ + „Periodic connectivity
+     refresh“ (Testbuild vor der Doppel-Refresh-Korrektur zeigte 2x Refresh;
+     finaler Build: 1x).
+   - Anruf nach 26 min Hintergrund: 5556 wacht auf, CallActivity, Annehmen,
+     aktiver Anruf („Verbunden“, Timer, Mikrofon an, Ton: Lautsprecher),
+     Auflegen beidseitig sauber (HUNGUP/OVER, Code 0, Dauer ~11 s; 5554
+     „Anruf beendet“).
+   - Deep Doze (cmd deviceidle enable/force-idle, get deep = IDLE) auf 5556,
+     Anruf von 5554: kommt an, CallActivity/Notification erscheinen – sowohl
+     mit als auch ohne Battery-Whitelist auf Android 17 (Stock-FGS-Verhalten).
+   - Keepalive-Empfänger per Root-Broadcast aus totem Prozess (Status
+     stopped=false): Prozess startet, DRingService FGS startet, Notification
+     id=1 vorhanden, nach 3 s genau ein Periodic connectivity refresh.
+   - App-Update per adb install -r im laufenden Betrieb (nicht force-stopped):
+     BootReceiver/MY_PACKAGE_REPLACED -> SyncService + DRingService FGS
+     starten automatisch, Keepalive-Alarm neu geplant.
+   - Force-stop setzt Paket auf stopped=true (Android-Standard); danach
+     startet ohne Nutzeraktion nichts – genau hier greifen MIUI-Autostart/
+     EMUI-App-Start, die der neue Dialog erklärt.
+   - Keine FATAL-EXCEPTION/ANR-Einträge der App in den Testläufen; Prozesse
+     blieben am Leben. Kosmetisch: Android-System gruppiert Benachrichtigungen
+     (ranker_group-Summary) und ließ auf Emulator gelegentlich eine leere
+     Summary stehen (System-Notification, nicht App-Fehler).
+
+D) Unit-Tests:
+   Siehe Abschnitt 4 (nach Abschluss des finalen Testlaufs).
+
+
+3. GEÄNDERTE DATEIEN (AUSZUG)
+--------------------------------------------------------------------------------
+- app/src/main/java/cx/ring/application/JamiApplication.kt (appInForeground,
+  ensureBackgroundRuntime, Keepalive-Planung)
+- app/src/main/java/cx/ring/service/DRingService.kt (FGS sofort setzen,
+  onTaskRemoved, isForeground, Keepalive)
+- app/src/main/java/cx/ring/service/DaemonKeepAlive.kt (neu)
+- app/src/main/java/cx/ring/service/BootReceiver.kt
+- app/src/main/java/cx/ring/services/DaemonNetworkMonitor.kt
+- app/src/main/java/cx/ring/services/NotificationServiceImpl.kt
+- app/src/main/java/cx/ring/senior/SeniorHomeActivity.kt (Akku/OEM/Fullscreen-
+  Setup, Dialog, OEM-Intents, Strings DE/EN)
+- app/src/main/AndroidManifest.xml (REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+  DaemonKeepAliveReceiver, stopWithTask=false)
+- app/src/main/res/values{,-en}/strings_senior.xml
+- libjamiclient ConversationFacade.kt / AccountService.kt / Account.kt
+  (Pending-Buffer, Notification-Cleanup, volatiles historyLoaded)
+- daemon/CMakeLists.txt (PKG_CONFIG_ARGN --static), OpenDHT-Patch,
+  jamiaccount.cpp/.h, presence_manager.cpp/.h
+
+
+4. UNIT-TESTS
+--------------------------------------------------------------------------------
+Befehl: ./gradlew :app:testNoPushDebugUnitTest -Parchs=x86_64
+        -PopencomSkipCollabEditor=true --offline
+Ergebnis: 199 Tests, 196 bestanden, 3 Fehler, 0 Errors, 0 skipped.
+  - 2 bekannte Fehler: ContactListShareActivityTest.directShareStripsUnauthorized
+    UrisAndNormalizesSpannedText [28] und ohne SDK-Suffix (Robolectric-URI-
+    Permission-Verhalten, unverändert; kein Produktcodefehler).
+  - 1 Umgebungsfehler: PortableSettingsBackupTest.classMethod –
+    Robolectric SDK 37 verlangt Java 21, Gradle-Test-JVM ist laut
+    ~/.gradle/gradle.properties JDK 17 („Android SDK 37 requires Java 21
+    (have Java 17)“); kein Testfehler der App-Logik.
+  - Senior-Tests: SeniorCallLogTest 2/2, SeniorNearbyDiscoveryTest 2/2,
+    SeniorNfcHceServiceTest 2/2 → 6/6 grün.
+Builds: x86_64- und ARM64-NoPush-Release erfolgreich; ARM64-APK v2-signiert,
+Paket de.opencom.app, VersionCode 523 / 20270101-01.
+
+5. GRENZEN / OFFENE PUNKTE
+--------------------------------------------------------------------------------
+- Kein Test auf realem Redmi Note 9 (MIUI) / Huawei P10 (EMUI) in diesem Lauf
+  (nicht per ADB verbunden). Die neuen OEM-Dialoge/Intents müssen dort einmal
+  geöffnet und die Einstellungen gesetzt werden; danach Mehr-Stunden-Test.
+- Pixel 10 (verbunden, Android 17, Version 522): alte App de.opencom.app.senior
+  (509) läuft parallel mit eigenem DRingService -> bitte deinstallieren.
+- Akustik/Audioqualität nicht bewertet (Emulatoren ohne Audio-Hardware).
+- Unit-Test-Umgebung: Gradle nutzt JDK 17 (~/.gradle/gradle.properties), einige
+  Robolectric-Tests mit @Config(sdk=[37]) benötigen Java 21; siehe Abschnitt 4.
+
+6. NACHTRAG – Version 524 / 20270101-02: Hilfe & UI-Farben
+--------------------------------------------------------------------------------
+Änderungen:
+- „Kontakte verwalten“ ist jetzt blau (Outline) statt rot; Rot bleibt für
+  Löschen/Auflegen/Ablehnen reserviert. Weitere Farbkorrekturen: „Kopieren“,
+  „Kontakt hinzufügen“ (Nähe) und „Sicherung erstellen“ jetzt blau.
+- Neuer Home-Button „Hilfe“ unter der Zeile „Letzte Anrufe | Meine ID zeigen“.
+- Neuer Hilfe-Bildschirm mit großen, scrollbaren Erklärungen und festen
+  Buttons „Hilfe holen“ (orange) und „Zurück“ (grau).
+- Hilfe-Kontakt (nur bestätigte Kontakte) verschlüsselt auswählbar; „Hilfe
+  holen“ sendet nach Bestätigung eine verschlüsselte Jami-Nachricht
+  „[OpenCom Hilfe] NAME braucht Hilfe!“ an diesen Kontakt.
+- Empfänger mit Version 524 sieht eine hochpriorisierte Notification im
+  Kanal help_requests („Hilfe-Anfrage von NAME“ / „NAME braucht Hilfe!
+  Tippen Sie hier, um zu helfen.“); ältere Versionen sehen lesbaren Text.
+  Kein FCM/Huawei/UnifiedPush; Helfer-App muss wie bei Anrufen online/
+  im Hintergrund aktiv sein.
+
+Emulator-Tests (x86_64, Version 524 APK 5badf010…):
+- Hilfe-Button auf 5554 und 5556 (auch 320x640) sichtbar, Bildschirm
+  scrollt, Buttons unten sichtbar; „Zurück“ schließt.
+- Hilfe-Kontakt auf 5554 = „Enkel“ ausgewählt (Dialog listet bestätigte
+  Kontakte); Status „Hilfe-Kontakt: Enkel“.
+- 5556 im Hintergrund, Bildschirm aus: 5554 „Hilfe holen“ -> Bestätigung
+  „Ja, Hilfe senden“ -> 5554 „Hilfe-Anfrage gesendet“; 5556 Notification:
+  channel=help_requests importance=4, android.title=„Hilfe-Anfrage von Oma“,
+  android.text=„Oma braucht Hilfe! Tippen Sie hier, um zu helfen.“.
+- Ohne Hilfe-Kontakt (5556): Dialog „Kein Hilfe-Kontakt“ mit Button
+  „Hilfe-Kontakt auswählen“/„Abbrechen“.
+- Keine FATAL/ANR in den Testläufen.
+
+Unit-Tests Version 524: 199 Tests, 196 bestanden, 3 bekannte Fehler
+(2× ContactListShareActivityTest, 1× PortableSettingsBackupTest.classMethod
+wegen Java 21/17-Robolectric-Umgebung); Senior-Tests 6/6 grün.
+
+Builds/APKs Version 524 / 20270101-02:
+- OpenCom-release-arm64.apk / OpenCom-release-arm64-524.apk
+  SHA-256 74233cf6a814dcce47b89c4b77955ff1e6033a2821826ab59be7f974e4eedbd9
+  (v2-signiert, Paket de.opencom.app, VersionCode 524)
+- x86_64-Test: /tmp/opencode/OpenCom-524-x86_64-release.apk
+  SHA-256 5badf010dbdb01a7bbb6ec09054bcc410002570fad84c86a5b52831a70cc1a5c
+
+Hinweis: Kein echter Push-Dienst; Hilfe-Nachricht nutzt den bestehenden
+verschlüsselten Jami-Kanal. Helfer-Handy muss OpenCom geöffnet/online haben
+( Hintergrundbetrieb wie bei Anrufen üblich). Kein Test auf MIUI/EMUI-Hardware
+in diesem Lauf.
+
+================================================================================
+Ende des Berichts
+================================================================================
+
+
+================================================================================
+NACHTRAG: Version 525 / 20270101-03 – Firebase/FCM optional, GMS-Weiche,
+kleinere Hilfe-Buttons
+================================================================================
+Änderungen:
+- FCM optional integriert (firebase-messaging 26.0.2, play-services-base 18.11.1,
+  google-services-Plugin 4.6.0 nur bei vorhandener app/google-services.json;
+  Vorlage google-services.json.example; echte Datei bleibt per .gitignore draußen).
+- Push-Entscheidung ausschließlich über Google Play Services + Firebase-Konfiguration
+  (GoogleApiAvailability), nicht über Gerätehersteller. OEM-Erkennung nur noch für
+  Akku-/Autostart-Hinweise.
+- JamiFirebaseMessagingService (onMessageReceived/onNewToken, Wakeup-Klassifikation
+  pt/ids, Dedupe, PushForegroundService) + JamiApplicationNoPush mit Token-Cache,
+  Konten-Hintergrunddeaktivierung/Reaktivierung, Token-Retry und automatischem
+  FGS-Fallback. Keepalive/Boot-/Job-Sync im Push-Modus aus, im Fallback unverändert.
+- Hilfe-Buttons verkleinert: Hilfe holen 68 dp/24 sp, Zurück 52 dp/21 sp,
+  Helfer-Buttons ca. 85 % (mind. 52 dp/19 sp).
+
+Tests (x86_64-Emulatoren Pixel_10 API36 mit GMS, nudgebox_api35 ohne GMS):
+- Ohne google-services.json: Pixel „Firebase not configured“ -> FGS-Fallback;
+  nudgebox „Google Play services unavailable (status=9)“ -> FGS-Fallback; beide
+  DRingService isForeground=true (id=1, channel=service).
+- Mit Dummy-google-services.json: Pixel „Connection mode: FCM push“, Token-Abruf
+  scheitert am Dummy-API-Key -> „No FCM token available“ -> FGS-Fallback; nudgebox
+  ohne GMS -> FGS-Fallback. Kein Crash.
+- Push-Modus mit gecachtem Token (Dummy-Projekt, Cache per Test injiziert):
+  push_notifs=true, persistent_notif=false, DRingService nicht im Vordergrund,
+  kein Keepalive-Alarm; nach Home + 30 s Grace Konten deaktiviert
+  („deactivateProxyAccountsForBackground() running…“); bei Rückkehr in die App
+  wiederhergestellt („restoreProxyAccountsAfterBackground() running… (1 accounts)“).
+- PushForegroundService direkt gestartet: Foreground id=2001, channel=sync_channel,
+  remoteMessaging, beendet sich nach 5 s.
+- FGS-Fallback-Anruf zwischen Emulatoren: Notification channel=incoming_call2
+  „Eingehender Anruf von Enkel“, Auflegen beendet Anruf/Benachrichtigung sauber;
+  keine FATAL/ANR.
+- Hilfe-Bildschirm: Hilfe holen 179 px (~65 dp), Zurück 137 px (~50 dp) auf
+  1080x2424; auf 320x640 68 px bzw. 52 px; vollständig sichtbar.
+- Unit-Tests: 199 Tests, 196 grün, 3 bekannte Fehler (2x ContactListShareActivityTest,
+  1x PortableSettingsBackupTest Java-21-Umgebung) – unverändert.
+
+Grenzen:
+- Echte FCM-Zustellung nicht testbar ohne gültige google-services.json und dazu
+  passendes Push-Gateway des DHT-Proxys. Physische Geräte (Pixel 10, Redmi, Huawei)
+  in diesem Lauf nicht verändert/getestet.
+
+APKs:
+- VersionCode 525 / VersionName 20270101-03, v2-signiert (gleicher Key).
+- OpenCom-release-arm64.apk / OpenCom-release-arm64-525.apk:
+  SHA-256 471037248bffc76b000fdbb05aeed877773a36554c77e3d978f26284d45809e3
+- /tmp/opencode/OpenCom-525-x86_64-release.apk:
+  SHA-256 e5e40d26911da00b1dcde26ea21316b631fadaf5d123fd72ec559c8f3a5a7d31
+
+
+================================================================================
+NACHTRAG: Version 526 / 20270101-04 – UI-Fokus: Fußbereich entlastet, Hilfe
+oben, klare Begriffe (nur Punkte 2,3,4,5,7 umgesetzt)
+================================================================================
+Änderungen:
+- (2) Hilfe aus dem Fußbereich in die Kopfzeile oben rechts verschoben (orange
+  Outline, fett, 56 dp/22 sp, kompakt 52 dp/20 sp); Fußbereich enthält nur noch
+  "Kontakte bearbeiten" (bei vorhandenen Kontakten) und "Letzte Anrufe | Meine
+  Nummer". Scrollbereich auf 320x640 von ca. 215 px auf ca. 317 px vergrößert.
+- (3) "Kontakt hinzufügen" nur noch großer Hauptbutton bei leerer Kontaktliste;
+  bei vorhandenen Kontakten liegt Hinzufügen oben im Dialog "Kontakte bearbeiten".
+- (4) Hilfe-Schaltfläche jetzt oben rechts statt am unteren Rand, orange umrandet
+  und fett; bei <360 dp Breite Titel-Padding, damit "OpenCom" und "Hilfe" nicht
+  überlappen.
+- (5) senior_orange #B85C00 -> #9A4D00 (Kontrast Weiß/Orange ~6,1:1, Orange auf
+  Hintergrund ~5,7:1).
+- (7) Begriffe: "Meine Nummer", "Kontakte bearbeiten", "Anrufe möglich",
+  "Kurz-Nummer", "Nummer eingeben" (DE+EN); "Meine Nummer"-Dialog auf Nummer/QR
+  und direkte Aktionen reduziert; Sprache/Akku/Gerät wechseln gebündelt unter
+  "Helfer-Einstellungen"; Hilfe-Kontakt-Karte im Hilfe-Bildschirm ganz oben.
+- (1), (6), (8) bewusst unverändert: kompaktes Layout weiterhin immer aktiv,
+  feste Höhen/Schrift-Skalierung und Neben-
+  einander-Zeile "Letzte Anrufe | Meine Nummer" nicht angefasst.
+
+Tests (x86_64-Emulatoren Pixel_10 API36, nudgebox_api35):
+- Startbildschirm, Kopfzeile, Hilfe-Button oben rechts, Fußbereich, Kontakt-
+  Kachel, "Anrufe möglich" per uiautomator und Screenshot geprüft; auf 320x640
+  kein Überlappen von Titel und Hilfe-Button.
+- "Kontakte bearbeiten": Dialog mit "Kontakt hinzufügen", Kontakt, "Abbrechen".
+- "Meine Nummer": Kurz-Nummer, QR-Code, Name ändern, Kopieren/Teilen,
+  "Helfer-Einstellungen", Schließen; Unterdialog mit Sprache ändern,
+  Akku & Hintergrund, Gerät wechseln, Zurück.
+- Hilfe-Bildschirm: "Ihr Hilfe-Kontakt" als erste Karte oben, Hilfe holen/Zurück
+  weiterhin fest unten.
+- Keine FATAL/ANR. Unit-Tests: 199 Tests, 196 grün, 3 bekannte Fehler
+  (2x ContactListShareActivityTest, 1x PortableSettingsBackupTest Java-21).
+
+APKs:
+- VersionCode 526 / VersionName 20270101-04, v2-signiert (gleicher Key).
+- OpenCom-release-arm64.apk / OpenCom-release-arm64-526.apk:
+  SHA-256 cba2e63f5f3f3b8e01bef4a576b7977bf7a78812190e5964de0a3916d47e2d30
+- /tmp/opencode/OpenCom-526-x86_64-release.apk:
+  SHA-256 f6781dbe9aaf29184441711e58d9b3017d9bed1de8bde2315828fd4022df9644

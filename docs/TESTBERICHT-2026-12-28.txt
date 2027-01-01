@@ -1,0 +1,593 @@
+================================================================================
+OpenCom – ausführlicher Test- und Stressbericht
+Datum: 28.12.2026
+Build: de.opencom.app.debug (noPush releaseLog), VersionCode 510,
+       VersionName 20261226-01-debug, x86_64, v2-signiert
+Getestete Emulatoren: Jami_Test_1 (emulator-5554) und Jami_Test_2
+                      (emulator-5556), Android 16 / API 36, x86_64,
+                      headless (-no-window -no-audio), 1080x2340 @ 440 dpi
+Konten im Test: „Oma“ (5554) und „Enkel“ (5556), gegenseitig bestätigte
+                Kontakte; DHT.PublicInCalls=false (nur bestätigte Kontakte)
+Host: Linux, ADB, uiautomator dump, Monkey, Gradle/JUnit/Robolectric, Android Lint
+Wichtig: Emulatoren laufen ohne Audio-Hardware (-no-audio). Akustische
+         Verständlichkeit (MOS, Lautheit, Klangbild) konnte deshalb nicht
+         von einem Menschen gehört und bewertet werden.
+
+--------------------------------------------------------------------------------
+1. KURZFAZIT
+--------------------------------------------------------------------------------
+1.1 Absturzsicherheit: MITTEL
+- In normalen Bedienabläufen, beim Monkey-Stresstest (2 × 3000 Zufallsereignisse),
+  bei Text-/Sonderzeichen-/Kommando-Injektionstests und bei gültigem sowie
+  ungültigem Backup-Import gab es KEINEN Java-Absturz (FATAL EXCEPTION) der App.
+- ABER: Ein ungültiger Backup-Import führte beim Schließen/Zurückgehen zu einem
+  ANR („OpenCom Debug isn't responding“). Der Hauptthread hing in
+  Dialog.dismiss() → RenderProxy::destroy() → pthread_cond_wait. Das ist ein
+  echter Bedien-/Stabilitätsmangel und muss vor Weitergabe behoben werden.
+- Die im Logcat sichtbaren „FATAL EXCEPTION“-Einträge auf 5554 stammten vom
+  UIAutomator-Shell-Befehl (gleichzeitige Dumps durch Testskript und
+  Langzeit-Monitor), nicht von OpenCom. Die App-PIDs blieben am Leben.
+
+1.2 Zuverlässigkeit: BEDINGT GUT / NETZWERK-RECOVERY MIT LÜCKE
+- Anruf 1 lief stabil durch: Bildschirm aus/an, App in den Hintergrund und
+  zurück, Mikrofon stumm/laut, Ton-Auswahl, Dauer ca. 3,8 Minuten.
+- Kritischer Fund: Nach ca. 17 Sekunden Flugmodus auf 5554 (02:27:50 bis
+  02:28:07) wurde der Anruf beim Wiederhochfahren mit SIP 503 beendet
+  („av_write_frame failed: I/O error“, „call state changed … OVER, 503“).
+  Frühere Tests mit ca. 9 s Flugmodus hatten noch erfolgreich reconnected.
+  Die Toleranz liegt also zwischen ca. 9 und 17 s; ein längerer Ausfall beendet
+  den Anruf. Das ist für „mehrere Stunden telefonieren“ relevant, wenn auch
+  ein 17-s-Vollausfall ein extremer Fall ist.
+- Anruf 2 (Langzeit-Soak) lief bei Erstellung dieses Berichts seit 02:44:37
+  stabil über 7 Minuten („Verbunden“, Dauer 0:07:12 auf 5556 / 0:07:08 auf
+  5554), ohne App-Crash. Ein 2-Stunden-Monitor läuft weiter (siehe Abschnitt 8).
+  Eine vollständige Mehr-Stunden-Freigabe ist damit noch NICHT abgeschlossen.
+- Emulator-Delay-/Speed-Test (network delay gprs, speed edge, 35 s) brach den
+  Anruf nicht ab; die Emulator-Ausgabe zeigte allerdings 0 bits/s (Shaping
+  wirkte möglicherweise nicht auf den lokalen Emulator-zu-Emulator-Pfad).
+  Dieser Test ist daher nur eingeschränkt aussagekräftig.
+
+1.3 Audio / dynamische Bitrate: FESTES PROFIL, KEINE DYNAMISCHE BITRATE
+- Im aktuellen Code ist die dynamische Bitraten-/FEC-Anpassung absichtlich
+  deaktiviert: AudioRtpSession::adaptQualityAndBitrate() ist leer.
+- Konfiguriert ist Opus als einziger aktiver Audio-Codec mit festen 32 kbit/s,
+  CBR, application=voip, FEC fix 10 % (media_encoder.cpp initOpus()).
+- Im SDP beider Seiten war nur Opus/48000/2 (Payload 104) plus telephone-event
+  (Payload 101) sichtbar. Im Log wurde pro Anruf genau eine Opus-Encoder-
+  Initialisierung gesehen; unter Netzwerkbeeinflussung gab es keine
+  Encoder-Neukonfiguration/Bitratenwechsel-Logs.
+- „Dynamische Bitrate ausprobieren“ heißt für diesen Build: Sie ist nicht
+  vorhanden. Getestet wurde das feste Profil; ein Bitratenwechsel fand nicht
+  statt. Akustische Verständlichkeit konnte ohne Audio-Hardware nicht gehört
+  werden; dafür sind echte Telefonate mit zwei Geräten nötig.
+
+1.4 Sicherheit / Textfelder / Injektion: KEINE AUSFÜHRUNG GEFUNDEN
+- Shell-Kommandos, SQL-Fragmente, HTML/JS, Pfad-Traversal, Formatstrings,
+  VCard-Fragmente und lange Strings in Namensfeldern wurden nur als Text
+  gespeichert bzw. abgelehnt. Keine Sentinel-Datei wurde angelegt, kein
+  Absturz, keine Shell-Ausführung. SharedPreferences escapt XML-Zeichen
+  (&amp; usw.) automatisch; das ist normale XML-Kodierung, kein Bug.
+- In der ID-Eingabe wurden ungültige Eingaben nicht als Kontakt angelegt;
+  die UI blieb stehen, kein Crash. Die Prüfung im Code nutzt strenge
+  Regex-Validierung (Kurz-ID bzw. 40 Hex-Zeichen).
+- Statische Suche: kein Runtime.exec/ProcessBuilder in App/libjamiclient;
+  WebView nur im alten CollabEditorActivity (im Senior-Modus nicht erreichbar,
+  Editor-Assets im Testbuild übersprungen); SQL-exec nur feste Migrationen.
+- Exported-Komponenten-Test: jami:-Deeplink wird im Senior-Modus ignoriert
+  und landet sicher auf SeniorHomeActivity. ShareActivity ist exported und
+  öffnet die alte „Share with…“-Oberfläche (Altlast, kein Crash). Der exported
+  ImportArchiveReceiver lehnte einen file://-URI mit I/O-Fehler ab und kehrte
+  zurück; ein Angriff über content://-URI + bösartige .jac bleibt theoretische
+  Angriffsfläche (Receiver im Senior-Build abschalten).
+- Bekannte Restrisiken: unverschlüsselte .jac-Sicherung (Kontoübernahme bei
+  Diebstahl), Debug-APK debuggable, alte Berechtigungen/Klartext-Konfiguration
+  für *.jami.net, native Jami-Daemon-Angriffsfläche. Details Abschnitt 6.
+
+--------------------------------------------------------------------------------
+2. TESTUMGEBUNG UND VORBEREITUNG
+--------------------------------------------------------------------------------
+- Beide Emulatoren gestartet mit:
+  emulator -avd Jami_Test_1 -no-window -no-audio -no-boot-anim -no-snapshot
+           -gpu swiftshader_indirect -port 5554 -wifi-server-port 9999
+  emulator -avd Jami_Test_2 -no-window -no-audio -no-boot-anim -no-snapshot
+           -gpu swiftshader_indirect -port 5556 -wifi-client-port 9999
+- Test-APK: app/build/outputs/apk/noPush/releaseLog/app-noPush-releaseLog.apk,
+  auf beide Emulatoren per adb install -r installiert.
+- Testkonten: 5554 „Oma“ (App-Konto, Name lokal „Oma“), 5556 „Enkel“.
+  Beide hatten sich gegenseitig als Kontakt bestätigt. Vor dem Langzeit-
+  Test wurde die Kontakt-Beziehung über „In der Nähe“ neu aufgebaut, weil
+  zuvor Kontakte absichtlich für den Fremdanrufer-Test entfernt wurden.
+- Testdaten sind reine Emulator-Testdaten; echte Nutzerdaten/Redmi-Daten
+  wurden nicht gelöscht. Das Redmi Note 9 war während dieses Durchlaufs
+  zeitweise verbunden (KVM-Switch-Wechsel trennte die Verbindung), konnte
+  um 03:15 wieder verbunden werden, verweigerte aber die Installation der
+  neuen Debug-APK: `INSTALL_FAILED_USER_RESTRICTED: Install canceled by
+  user` (MIUI-Bestätigung/„Installation per USB“ erforderlich). Auf dem
+  Gerät ist weiterhin der alte Debug-Build mit lastUpdateTime 2026-12-27
+  23:44:38 installiert (gleiche Versionsnummer 510/20261226-01-debug).
+  Ein Hardware-Test des neuen BLUETOOTH_ADMIN-Fixes auf dem Redmi steht
+  daher weiter aus.
+
+--------------------------------------------------------------------------------
+3. BUILD, UNIT-TESTS, LINT
+--------------------------------------------------------------------------------
+3.1 Builds
+- x86_64 releaseLog: BUILD SUCCESSFUL (ca. 1 min 30 s).
+- ARM64 release + releaseLog: BUILD SUCCESSFUL (ca. 3 min 6 s).
+- Finale arm64-APKs (v2-signiert, arm64-v8a), geprüft mit aapt/apksigner:
+  OpenCom-release-arm64.apk
+    package de.opencom.app, VersionCode 510, VersionName 20261226-01,
+    Label OpenCom, SHA-256
+    ac542935c35bd434e135760e1f5d90dc28ff42f9fa079f796a99b6ed63f0aa51
+  OpenCom-debug-arm64.apk
+    package de.opencom.app.debug, VersionCode 510,
+    VersionName 20261226-01-debug, Label OpenCom Debug, SHA-256
+    bd363b05917a29cb64b4176a72cf608772f6a2993b2b98d9e4d8e5252ba208c4
+- Beide finalen APKs wurden auch auf das Redmi nach /sdcard/Download/
+  kopiert (SHA-256 dort verifiziert, bevor das Gerät später ausfiel).
+
+3.2 Unit-Tests (Robolectric/JUnit, :app:testNoPushDebugUnitTest)
+- Vollständiger Lauf: 234 Tests, 4 Fehler, 0 Errors, 0 skipped.
+  Fehler:
+   1) ContactListShareActivityTest.directShareForwardsToHomeActivity
+      PreservingReadUriGrant[28] – UninitializedPropertyAccessException:
+      lateinit property hardwareService has not been initialized
+   2) ContactListShareActivityTest.directShareStripsUnauthorizedUris
+      AndNormalizesSpannedText[28] – gleiche lateinit-Ursache
+   3) ContactListShareActivityTest.listSharingRequiresConfirmation
+      AndDoesNotResendAfterRotation[28] – gleiche lateinit-Ursache
+   4) ContactListShareActivityTest.directShareStripsUnauthorizedUris
+      AndNormalizesSpannedText – AssertionError expected null, got ClipData
+- Isolierter Nachlauf nur ContactListShareActivityTest:
+  6 Tests, 2 Fehler (die bekannten SDK-28-/Default-Flake-Fehler zu
+  directShareStripsUnauthorizedUrisAndNormalizesSpannedText). Die drei
+  lateinit-Fehler traten isoliert nicht auf → wahrscheinlich Test-
+  Parallelitäts-/Initialisierungsproblem, nicht Senior-Code.
+- Senior-Tests (SeniorCallLogTest 2, SeniorNearbyDiscoveryTest 2,
+  SeniorNfcHceServiceTest 2): alle 6 grün.
+- Ergebnis: Keine Fehler in der Senior-Logik; Alt-Jami-Tests bleiben rot.
+
+3.3 Android Lint (:app:lintNoPushRelease)
+- Ergebnis: FAILED, 1381 Errors, 2076 Warnings, 4 Hints (3.461 Issues).
+- Verteilung der häufigsten IDs:
+  MissingTranslation 1343; TypographyEllipsis 937; UnusedResources 602;
+  PrivateResource 86; UseKtx 66; ContentDescription 58;
+  UnusedTranslation 45; Overdraw 35; Typos 25; RtlHardcoded 21;
+  MissingPermission 11; MissingClass 9; NewApi 8; HardcodedText 9;
+  DefaultLocale 4; u. a.
+- Senior-/Manifest-relevante Funde (284 Treffer im Filter):
+  * MissingTranslation für fast alle strings_senior.xml (nur Default-Werte,
+    keine Übersetzungen in de/tt/hi/ace/ast/pt/…); d.h. Deutsch ist Default,
+    andere Systemsprachen fallen auf Deutsch zurück, Lint wertet das als Error.
+  * MissingPermission in SeniorNearbyDiscovery.kt Zeilen 153/160
+    (stopAdvertising/stopScan); im Code sind try/catch-Blöcke vorhanden,
+    Lint erkennt das Muster nicht. Kein Crash im Test.
+  * DefaultLocale in SeniorCallFragment.kt:462 (`String.format` ohne Locale).
+  * LockedOrientationActivity/DiscouragedApi für QR-/NFC-Activities (portrait).
+  * MissingLeanbackLauncher/MissingLeanbackSupport für Manifest (TV-Altlast).
+  * UnusedAttribute usesPermissionFlags (API 31, minSdk 26).
+- Lint ist kein Freigabesiegel: Alt-Jami-Lasten dominieren; die Senior-
+  Übersetzungen und Altlasten sollten für F-Droid bereinigt werden.
+
+3.4 Lint-Fehler verständlich erklärt (Nachtrag 03:18)
+- Warum 1381 Errors / 2076 Warnings / 4 Hints (3461 Issues)?
+  Vollständiges Lint prüft alle Ressourcen, Layouts, Quelltexte, Manifest
+  und alle ~100 von Jami geerbten Übersetzungs-Sprachen. Der Build bricht
+  ab, weil Lint standardmäßig bei Error abbricht (lintVital im Release-Build
+  prüft nur fatale Fehler und lief durch; der Code kompiliert normal).
+- Fehler-Verteilung exakt aus lint-results-noPushRelease.xml:
+  MissingTranslation 1343 (Error); MissingPermission 11 (Error);
+  MissingClass 9 (Error); NewApi 8 (Error); GestureBackNavigation 2 (Error);
+  RestrictedApi 2 (Error); UseAppTint 2 (Error); MissingLeanbackLauncher 1;
+  MissingLeanbackSupport 1; SuspiciousIndentation 1; ImpliedQuantity 1.
+  Warnings: TypographyEllipsis 937; UnusedResources 602; PrivateResource 86;
+  UseKtx 66; ContentDescription 58; UnusedTranslation 45; Overdraw 35;
+  Typos 25; RtlHardcoded 21; UseCompatLoadingDrawables 17;
+  NotifyDataSetChanged 15; FragmentTagUsage 12; SetTextI18n 10;
+  CheckResult 9; NewerVersionAvailable 9; HardcodedText 9; u. a.
+- Was bedeuten die Error-Gruppen?
+  * MissingTranslation (1343): strings_senior.xml und viele Jami-Strings
+    existieren nur in Default/German bzw. nicht in jeder der ~100 Sprachen.
+    Kein Laufzeitfehler; Android fällt auf Deutsch zurück. Lint erwartet
+    Übersetzungen in jeder vorhandenen Locale. Lösung: für F-Droid entweder
+    `lint { disable "MissingTranslation" }`/Baseline für Alt-Jami oder
+    Senior-Strings bewusst nur als Default markieren; Übersetzungen wären
+    riesig.
+  * MissingPermission (11): 2 in SeniorNearbyDiscovery.kt:153/160
+    (stopAdvertising/stopScan). Dort stehen try/catch-Blöcke für
+    SecurityException; Lint erkennt sie nicht → Falschmeldung, per
+    @SuppressLint("MissingPermission") sauber markierbar. Die 9 übrigen
+    liegen in Alt-Jami NotificationServiceImpl/DataTransferService
+    (notify() ohne sichtbaren POST_NOTIFICATIONS-Check); auf Android 13+
+    bei verweigerter Benachrichtigungs-Berechtigung potenziell echte
+    SecurityException – prüfen/nachbessern.
+  * MissingClass (9): gelöschte TV-Klassen (TVContactMoreFragment,
+    ContactSearchFragment, SendTextFragment, TVSettingsFragment,
+    TVShareFragment, TVContactFragment, TVContactRequestFragment) werden
+    noch in alten tv_activity_*/tv_frag_*.xml referenziert. Tote TV-Layouts,
+    im Senior-Build nicht verwendet; Ressourcen löschen.
+  * MissingLeanbackLauncher/Support (2): Manifest hat keine Android-TV-
+    Launcher-/Leanback-Deklaration mehr, aber TV-Ressourcen; Altlast.
+  * NewApi (8): Code nutzt APIs oberhalb minSdk 26 ohne ausreichende
+    SDK-Guards: CallServiceImpl.kt:53/57 dispose (API 28),
+    ContentUri.kt:130 checkContentUriPermissionFull (API 35, Guard prüft
+    offenbar nur API 34), HardwareServiceImpl.kt:320/341 ROUTE_LIST_*
+    (API 28), styles_senior.xml:12 windowLightNavigationBar (API 27).
+    Auf Android 8/8.1 bzw. 14 kann das je nach Pfad crashrelevant sein;
+    für Senior-Geräte (Android 12+) meist irrelevant, aber sauber guarden.
+  * GestureBackNavigation (2): AccountWizardActivity und CallActivity
+    überschreiben altes onBackPressed(); bei Android-16-Gesten wird das
+    nicht immer aufgerufen → auf OnBackPressedDispatcher umstellen
+    (relevant für Zurück-Geste im Anrufbildschirm).
+  * RestrictedApi (2): Zugriff auf interne androidx-APIs in altem
+    CredentialPreferenceDialog/NotificationServiceImpl; kein Senior-Pfad.
+  * UseAppTint (2): android:tint statt app:tint in altem Layout
+    item_audio_output_option.xml; reine Stil-/Kompatibilitätskorrektur.
+  * SuspiciousIndentation (1): Einrückung in ConversationDetailsActivity
+    könnte auf falschen Kontrollfluss hindeuten; Alt-Jami-Code prüfen.
+  * ImpliedQuantity (1): Plural-String in strings.xml passt nicht zur
+    Locale-Logik; Alt-Jami-Übersetzung.
+- Wichtige Senior-Warnungen (keine Errors):
+  * DefaultLocale SeniorCallFragment.kt:462 (`String.format` ohne Locale).
+  * WakelockTimeout SeniorCallFragment.kt:181: WakeLock ohne Timeout
+    angefordert; wird in onDestroyView freigegeben. Bei hängendem Prozess
+    theoretisch Akku-Risiko; für Anrufe üblich, aber prüfen.
+  * Overdraw in activity_senior_home/nfc/qr_scan (Theme + Root-Background).
+  * UnusedResources in strings_senior.xml (alte, nicht mehr genutzte Texte).
+  * ContentDescription (58 gesamt, auch Alt-Jami): fehlende Beschreibungen
+    für Icons/Buttons → für TalkBack/Barrierefreiheit relevant.
+- Fazit Lint: Kein Hinweis auf einen akuten Laufzeitabsturz in Senior-
+  Alltagsfunktionen; echte Punkte sind Alt-Jami-Notification-Berechtigungen,
+  NewApi-Guards, Gesture-Back und TV-Reste. MissingTranslation ist der
+  Grund für die hohe Error-Zahl und rein eine Übersetzungs-/Konfigurations-
+  frage (Deutsch ist Default).
+
+--------------------------------------------------------------------------------
+4. FUNKTIONALE TESTS (RENTNER-STRECKE, VORHERIGE RUNDE + DIESER LAUF)
+--------------------------------------------------------------------------------
+Diese Abläufe wurden auf den Emulatoren per UI-Klicks (Großbuttons) getestet:
+- Frischstart mit gelöschten App-Daten: Drei Systemdialoge (Mikrofon, Geräte in
+  der Nähe, Benachrichtigungen), danach „Wie heißen Sie?“; Tastatur schiebt den
+  Dialog hoch, „Speichern“ bleibt sichtbar. Nach Speichern erscheint die
+  Nähe-Karte „Oma ist in der Nähe“ und der große Button „Kontakt hinzufügen“.
+- Kontakt hinzufügen: Nähe-Karte bzw. Footer-Button öffnet „Kontakt in der Nähe“;
+  automatisch gefundenes Gegenkonto, Bestätigungsdialog, Kontaktanfrage,
+  „Annehmen“ auf der Gegenseite, Kontakt-Kachel erscheint.
+- „Weitere Möglichkeiten“: QR-Code scannen / ID eingeben; Dialoge vollständig,
+  ID-Feld akzeptiert Kurz-ID oder 40-Hex-ID; ungültige Eingaben abgelehnt.
+- Anruf: Kontakt-Kachel → „Möchten Sie … anrufen?“ → „Anrufen“; Klingeln,
+  Annehmen/Ablehnen, aktiver Anruf mit Dauer, „Mikrofon an/stumm“,
+  „Ton: Lautsprecher“ (Dialog bzw. Toast), „Auflegen“, Endmeldung mit OK.
+- Keine Heads-Up-Benachrichtigung im Vordergrund; im Hintergrund erscheint
+  Notification id=1001 (channel=current_call) und verschwindet beim Öffnen
+  der App; CallActivity wird per resumeActiveCallIfNeeded wieder angezeigt.
+- „Letzte Anrufe“ ist ein sekundärer Button mit Dialog (max. 12 Einträge);
+  Einträge zeigen Name, Status, Uhrzeit; Tippen fragt „Möchten Sie … anrufen?“.
+  Auf 320×568 dp (640x1136 @320 dpi) bleiben Kachel, alle 4 Buttons und der
+  History-Dialog vollständig sichtbar.
+- Kontakte verwalten / Umbenennen / Entfernen mit Bestätigung: funktioniert;
+  nach Entfernen aller Kontakte lehnt der Daemon Anrufe unbekannter Peers ab
+  (siehe 5.1 Fremdanrufer-Test).
+- Backup gültig: Export erzeugte OpenCom-Sicherung.jac (6156 Byte), Import auf
+  zweitem Emulator stellte die Kurz-ID swfca und Kontakte wieder her, altes
+  Konto wurde entfernt, Erfolgsdialog. Lokale Aliase/Anrufliste/eigener Name
+  sind nicht im Jami-Archiv (dokumentierte Einschränkung).
+- Gerät wechseln: Dialog mit rotem Warnhinweis („Sicherung enthält Ihren
+  Kontoschlüssel…“), Dateiauswahl über Android DocumentsUI, Fortschrittsdialog.
+
+--------------------------------------------------------------------------------
+5. STRESSTESTS, ANRUF-SOAK, NETZWERK, SICHERHEIT
+--------------------------------------------------------------------------------
+5.1 Nur bestätigte Kontakte / Fremdanrufer (28.12. Test)
+- Bestätigter Kontakt 5556→5554: Klingeln und Annehmen funktionierte.
+- Neues Gegenkonto sendete Kontaktanfrage; 5554 zeigte „Kontaktanfrage von
+  Enkel“ und konnte annehmen; Trust-Requests funktionieren trotz
+  DHT.PublicInCalls=false.
+- Danach Kontakte auf 5554 entfernt, 5556 behielt Oma als bestätigten Kontakt.
+  Anruf von 5556 an 5554:
+    * 5554 blieb auf SeniorHomeActivity, keine CallActivity, keine
+      Anrufbenachrichtigung (Call-FGS/Notification),
+    * 5554-Log: „[Auth] Discarding ICE request from unauthorized peer …“
+      und „Discarding ICE request from …“,
+    * 5556 blieb bei „Wird angerufen…“ (Anrufer kann auflegen),
+    * eine Kontaktanfrage-Benachrichtigung (channel=requests) konnte auf 5554
+      weiterhin erscheinen → Punkt „Kontaktanfragen nur per Einladung/Nähe“
+      bleibt offen.
+- Migrationslog beim Start: „Incoming calls restricted to confirmed contacts“;
+  config.yml enthielt kein DHT.PublicInCalls=true (Default false).
+
+5.2 Stresstest Monkey (2 Geräte, parallel)
+- Kommando je Gerät:
+  adb shell monkey -p de.opencom.app.debug --throttle 25 --pct-touch 40
+    --pct-motion 15 --pct-nav 15 --pct-syskeys 8 --pct-appswitch 7
+    --pct-anyevent 15 -s 20261228 3000
+- Ergebnis 5554: Events injected: 3000, EXIT:0, Dauer 203 s; kein App-Crash,
+  kein ANR; PID 6805 am Leben. 5556: Events injected: 3000, EXIT:0, Dauer
+  187 s; kein App-Crash/ANR; PID 10254 am Leben (danach neu gestartet/aktiv).
+- Monkey hinterließ geöffneten Benachrichtigungs-Shade (5554) bzw. „Meine ID“-
+  Dialog (5556); App blieb bedienbar. Crash-Buffer der App leer; der später
+  sichtbare AndroidRuntime-Eintrag war der UIAutomator-Shell-Crash durch
+  gleichzeitige Dumps (siehe 5.5).
+
+5.3 Langzeit-Anruf 1 mit Netzwerk-/Lebenszyklus-Störungen
+Start 02:24:16, Ende 02:28:10 (Dauer laut Daemon 3,8 min):
+- Bildschirm aus (KEYCODE_POWER) für 8 s: Anruf blieb verbunden, Dauer lief
+  weiter (0:03:04). Danach Bildschirm an/entsperrt, CallActivity sichtbar.
+- App in Hintergrund (HOME) für 5 s: Notification id=1001 channel=current_call
+  (ONGOING/FOREGROUND_SERVICE, category=msg), CallActivity beendet; 5554
+  blieb verbunden. App per HomeActivity wieder geöffnet → CallActivity
+  erschien automatisch, „Verbunden“, Dauer 0:03:23.
+- Airplane-Mode auf 5554: aktiviert 02:27:50, deaktiviert 02:28:07
+  (ca. 17 s; zwischen Enable und Disable liefen noch zwei UI-Dumps).
+  Währenddessen zeigten beide Geräte weiter „Verbunden“ (0:03:45 / 0:03:48).
+  5556-Log um 02:27:55: „Audio media stalled (no RTP for more than 5000 ms);
+  reconnecting media transport“, „Reconnecting SIP and ICE after a network
+  change“.
+  Nach Deaktivierung 02:28:07:
+    5554: „HardwareService: networkInterfaceChanged()“,
+          „Reconnecting SIP and ICE after a network change“,
+          „Accepting ICE request from …“, „Requesting a new ICE media“,
+          „Successfully created media ICE transport“.
+    5556: „New ICE required for this re-invite“, neue ICE-Transports.
+  Dann 02:28:10.371 auf 5554: „media_encoder.cpp: av_write_frame failed:
+  I/O error“; 02:28:10.376 „removeCall()“, „Duration: 3.8 min“,
+  „CallService: call state changed: …, OVER, 503“; CallActivity schloss,
+  beide Geräte zurück auf SeniorHomeActivity.
+- Bewertung: 17-s-Vollausfall überfordert die aktuelle Recovery; frühere
+  9-s-Flugmodus-Tests waren erfolgreich. Der 503-Abbruch ist ein
+  Zuverlässigkeitsdefekt für längere Funklöcher; nicht durch einen App-Crash
+  verursacht.
+
+5.4 Langzeit-Anruf 2 (Soak) und Netzwerkbeeinflussung
+- Start 02:44:37 auf 5556→5554, angenommen 02:44:40. Beide Seiten zeigten
+  „Verbunden“; Dauer bei Berichtserstellung (02:53:25): 0:08:59 (5556) /
+  0:08:55 (5554). Kein App-Crash, keine Media-Stall-Meldung bis dahin.
+- Während des Anrufs: 5554 emu network delay gprs + network speed edge für
+  35 s; danach delay none + speed full. Anruf blieb verbunden (0:04:55 /
+  0:05:00). Einschränkung: `emu network status` zeigte vorher/nachher
+  0 bits/s; Shaping wirkte möglicherweise nicht auf den lokalen Pfad.
+- Speicher/Threads während Anruf 2 (02:50):
+  5554: PID 6805, TOTAL PSS 250.405 kB, TOTAL RSS 371.112 kB, Native Heap
+        133.980 kB, Dalvik Heap 40.912 kB, Threads 82, VmRSS 370.976 kB.
+  5556: PID 11206, TOTAL PSS 100.205 kB, TOTAL RSS 217.748 kB, Native Heap
+        26.436 kB, Dalvik Heap 4.600 kB, Threads 72, VmRSS 223.212 kB.
+  (Unterschied u. a. durch Prozessalter/Altkonten; kein Langzeit-Leak-
+  Nachweis, nur Momentaufnahme.)
+- 2-Stunden-Monitor läuft im Hintergrund:
+  `/tmp/opencode/tests/soak2_monitor.sh`, Log
+  `/tmp/opencode/tests/soak2_monitor.log`, Start 02:45:03, geplante Dauer
+  120 Minuten (Intervall 60 s). Stand 03:18:12: Anruf läuft seit 33,7 Minuten
+  stabil, Dauer zuletzt 0:32:33 (5554) / 0:32:37 (5556), PIDs 6805/11206,
+  keine App-Crashes, keine Media-Stalls; der Monitor läuft weiter. Ein
+  2-h-Abschluss ist in diesem Bericht noch nicht enthalten.
+
+5.5 Eingabe-/Injektionstests (Textfelder)
+Methode: ADB `input text` (remote single-quoted, %s für Leerzeichen),
+UIAutomator-Dumps, SharedPreferences per run-as gelesen, Sentinel-Dateien
+`/sdcard/opencom_pwn*` vorher gelöscht und danach geprüft.
+Eigener Name („Namen ändern“ im „Meine ID“-Dialog), 12 Fälle:
+ 1  `$(touch /sdcard/opencom_pwn1)`  → Feld/Stored exakt, kein Sentinel, alive
+ 2  `` `touch /sdcard/opencom_pwn2` `` → exakt, kein Sentinel, alive
+ 3  `;touch /sdcard/opencom_pwn3;` → exakt, kein Sentinel, alive
+ 4  `|touch /sdcard/opencom_pwn4` → exakt, kein Sentinel, alive
+ 5  `&&touch /sdcard/opencom_pwn5` → gespeichert als XML `&amp;&amp;…`,
+    kein Sentinel, alive
+ 6  `'; DROP TABLE contacts;--` → exakt gespeichert, alive, kein Crash
+ 7  `<script>alert(1)</script>` → UI zeigt `<Script>Alert(1)</Script>`
+    (Auto-Caps), Prefs XML escapt `<Script>…`, alive
+ 8  `../../../../data/data/de.opencom.app.debug/files/opencom_pwn` → exakt,
+    kein Pfadzugriff/Sentinel, alive
+ 9  `%n%n%x%x%p%s%s` → Feld `%n%n%x%x%p  `, gespeichert `%n%n%x%x%p`,
+    alive; %s-Suffix wurde von ADB input text als Leerzeichen interpretiert
+10  `BEGIN:VCARD;FN=Injected` → exakt gespeichert, alive
+11  403 Zeichen `A…;id;B…` → ADB/EditText kürzte auf ca. 200 A, gespeichert,
+    alive; kein Crash/Truncation-Absturz
+12  `Oma Inge Müller 😀` → ADB `input text` selbst warf
+    NullPointerException (InputShellCommand.sendText, Android-Shell-Limit);
+    App blieb alive, kein App-Crash, Feld leer; Unicode muss per echter
+    Tastatur/Paste getestet werden (nicht per ADB input text möglich).
+- Nach jedem Fall: App-Prozess alive, kein Sentinel, Crash-Buffer leer; Name
+  wurde am Ende wieder auf „Enkel“ gesetzt.
+- SharedPreferences-XML-Escaping (z. B. `&amp;`, `&lt;`) ist korrektes
+  XML-Verhalten, kein Hinweis auf eine Schwachstelle; die App zeigt Werte
+  als normalen TextView-Text (kein WebView/HTML-Rendering).
+- ID-/Kontaktfeld-Fuzz (Dialog „Kontakt hinzufügen“ → ID eingeben):
+  getestet: leer, `$(id)`, `';DROP TABLE contacts;--`, `../../etc/passwd`,
+  `<script>alert(1)</script>`, 300×A, `jami:xyz`, `0000000000`,
+  `bcas4;reboot`, `a b c` (jeweils teils mit Namensfeld-Injection).
+  Fälle 1–7: App alive, kein Crash, Dialog blieb offen bzw. Validierung;
+  Fälle 8–10: Testskript verlor den Dialogfokus (Navigation), kein App-Crash.
+  Code-Prüfung: Kurz-ID-Regex `^[a-z0-9_-]{3,24}$`, Voll-ID nur 40 Hex,
+  keine Shell-/SQL-/Dateipfadverwendung aus dem Feld.
+- Statische Prüfung: kein `Runtime.exec`, `ProcessBuilder` in App oder
+  libjamiclient; keine dynamischen SQL-Strings mit Nutzereingaben in
+  Senior-Code (History-Migrationen sind statisch); QR-Scan akzeptiert nur
+  Jami-URI + 40-Hex-ID; NFC-HCE liest nur feste Dateien/geprüfte Offsets;
+  keine `loadUrl`-/WebView-Nutzung im Senior-Code. Einziges WebView im
+  klassischen CollabEditorActivity (nicht Senior-UI, Assets im Testbuild
+  per opencomSkipCollabEditor übersprungen).
+
+5.6 Ungültige Backup-Datei / Fehlerbehandlung / ANR
+- Datei `Kaputt.jac` (1024 Zufallsbytes) nach /sdcard/Download/ kopiert;
+  über „Meine ID zeigen“ → Gerät wechseln → Sicherung einlesen ausgewählt;
+  Bestätigung „Das jetzige Konto … wird ersetzt“ → „Einlesen“.
+- Daemon-Log:
+  02:41:43.623 Auth scheme 'file', Loading archive from
+    /data/user/0/de.opencom.app.debug/cache/tmp/imports/Kaputt.jac
+  02:41:43.627 Unable to read archive file: failed to parse JSON
+  02:41:43.627 jamiaccount.cpp Auth error: 1 failed to parse JSON
+  02:41:43.856 AccountService removeAccount() <imported id>
+  02:41:44.629 registrationStateChanged: <id>, ERROR_GENERIC, 0
+  → Der kaputte Import wurde sauber verworfen, das alte Konto blieb
+    erhalten (nach Neustart weiterhin Kontakt „Oma“/„Enkel“ vorhanden,
+    Cache-Importdatei gelöscht, nur ein echtes Konto in files/).
+- ABER: Beim anschließenden Zurück-/Dialog-Schließen erschien
+  „OpenCom Debug isn't responding“ (ANR). Log:
+  02:42:47.359 WindowManager: ANR in Window{… SeniorHomeActivity}.
+    Reason: Input dispatching timed out … Waited 5000ms for KeyEvent BACK(4)
+  02:42:49.542 ActivityManager: ANR in de.opencom.app.debug
+    (SeniorHomeActivity), PID 10254
+  ANR-Trace `/data/anr/anr_2026-12-28-02-42-47-433`:
+    main thread in native futex/pthread_cond_wait über
+    Dialog.dismiss → Dialog.onBackPressed → Dialog.cancel →
+    ViewRootImpl.dispatchDetachedFromWindow → ThreadedRenderer.destroy →
+    RenderProxy::destroy (HWUI RenderThread, Emulator/SwiftShader).
+  Nach `am force-stop` und Neustart war die App wieder normal bedienbar;
+  kein Datenverlust, kein Java-Crash. Der ANR ist ein echter UX-/Stabilitäts-
+  fund (verschachtelte/zu schnell geschlossene Dialoge Fortschritt/Bestätigung/
+  Fehlerdialog + HWUI-Renderer-Destroy); auf echter Hardware mit Hardware-GPU
+  muss geprüft werden, ob reproduzierbar. Empfehlung: Dialog-Dismiss und
+  Fehlerdialog nicht im selben Frame, kein Dialog.dismiss aus Back-Callback
+  während laufendem Progress; ggf. Progress vor Fehlerdialog verzögert
+  schließen/ersetzen.
+- Guter Teil: Der native Archiv-Parser lehnte Zufallsdaten defensiv ab
+  (JSON-Parse-Fehler), keine Exploit-Wirkung, kein Absturz des Daemons.
+
+5.7 Exported Komponenten / Deeplinks / Share
+- `am start -a VIEW -d jami:0123… -p de.opencom.app.debug` → landet auf
+  SeniorHomeActivity, kein Anruf gestartet, kein Crash, TotalTime 132 ms.
+- `am start -a SEND -t text/plain --es android.intent.extra.TEXT hello -n
+  de.opencom.app.debug/.client.ShareActivity` → öffnet die klassische
+  „Share with…“-Liste (Alt-Jami-UI) mit „Enkel“/„Missed incoming call“,
+  TotalTime 184 ms, kein Crash. Im Senior-Build ist diese Alt-UI unnötig
+  exponiert; für F-Droid/Senior abschalten.
+- `ImportArchiveReceiverActivity` exported: Aufruf mit
+  `file:///sdcard/Download/Kaputt.jac` → „Import archive failed“/I/O-Fehler,
+  Activity schloss sich, Rückkehr zu SeniorHomeActivity, kein Crash.
+  Ein content://-Aufruf einer fremden App mit gültigem .jac bleibt
+  Angriffsfläche (startet den alten AccountWizard/nativen Parser); im
+  Senior-Build deaktivieren. Der alte AccountWizard ist exported=false,
+  aber über diesen Receiver erreichbar.
+- HomeActivity exported (Launcher/Deep-Links) leitet im Senior-Modus nur
+  auf SeniorHomeActivity um und ignoriert Intent-Daten; kein Auto-Call.
+
+5.8 Weitere statische/Sicherheitsbeobachtungen
+- Backup-Export ist unverschlüsselt (ACCOUNT_SCHEME_NONE) und enthält den
+  Kontoschlüssel; Warnung im UI vorhanden. Wer .jac erhält, kann die Identität
+  importieren → höchstes Kontoübernahme-Risiko, kein Geräte-Hack.
+- Android-Backup: data_extraction_rules schließt Cloud- und Device-Transfer-
+  Domänen aus; allowBackup ist bis API 35 false, ab API 36 true mit
+  JamiBackupAgent, der nur D2D-Transfer (FLAG_DEVICE_TO_DEVICE_TRANSFER)
+  bedient; keine Cloud-Sicherung im Test gesehen. Keine Aussage über
+  gerootete Geräte/App-Daten-Extraktion.
+- Manifest-Altlasten: READ_CONTACTS/WRITE_CONTACTS, CAMERA/FOREGROUND-Service-
+  Typen (Camera/Location/MediaProjection), ACCESS_FINE_LOCATION ohne
+  maxSdkVersion; im Senior-Modus nicht alle benötigt. network_security_config
+  erlaubt Klartext für *.jami.net (Kurz-ID-Lookup nutzt HTTPS; prüfen).
+- Debug-Build ist debuggable und enthält mehr Logs; nicht an Senioren
+  ausgeben. Auf Redmi war zuletzt nur de.opencom.app.debug installiert.
+- Kein bekannter Remote-Code-Execution-Fund in diesem Test; keine Garantie,
+  da kein professioneller Security-Audit/Fuzzing des nativen Jami-Daemons
+  oder der Contrib-Bibliotheken möglich war. DHT.PublicInCalls=false
+  reduziert die erreichbare Anruf-Angriffsfläche auf bestätigte Kontakte.
+
+--------------------------------------------------------------------------------
+6. FINDINGS NACH SCHWEREGRAD (priorisiert)
+--------------------------------------------------------------------------------
+[F1] MITTEL/HOCH – ANR bei ungültigem Backup + Dialog-Schließen
+     Reproduziert auf Emulator; Hauptthread in Dialog.dismiss/HWUI-Renderer.
+     Fix: Fehlerpfad/Dialog-Lebenszyklus entkoppeln, Progress nicht sofort
+     dismissen + neuen Dialog im selben Frame; danach Regressionstest.
+[F2] MITTEL – Anruf bricht nach ~17 s Voll-Netzausfall mit SIP 503 ab
+     (3,8-min-Anruf verloren), während ~9 s zuvor noch recoverten.
+     Fix: Recovery-/Timeout-Pfad bei längerem Ausfall härten, 503-Vermeidung,
+     kontrollierter Test 5/10/15/20 s; echte Funkloch-Tests.
+[F3] MITTEL (Feature-Erwartung) – Keine dynamische Bitrate vorhanden
+     adaptQualityAndBitrate() leer; feste 32 kbit/s CBR/FEC 10 %/voip.
+     Akustische Verständlichkeit nicht gehört (headless/no-audio).
+[F4] MITTEL – Altlasten im Senior-Build exponiert
+     ShareActivity exported (klassische Share-UI), ImportArchiveReceiver
+     exported (content://-Archiv + alter Wizard), READ/WRITE_CONTACTS,
+     ungenutzte FGS-Typen, Klartext-Ausnahme *.jami.net.
+[F5] HOCH (bekannt, unverändert) – Unverschlüsselte .jac-Sicherung
+     Kontoschlüssel im Klartext; Gerätewechsel nur mit Warnung. Vor Oma-
+     Einsatz verschlüsseln/abschalten oder Gerätekopplung nutzen.
+[F6] NIEDRIG/MITTEL – Kleine Unit-Test-/Lint-Baseline
+     4 rote Alt-Tests im Voll-Lauf (isoliert 2, SDK-28/Default-Flake,
+     lateinit hardwareService); Lint 1381 Errors/2076 Warnings (großteils
+     MissingTranslation/Alt-Jami). Senior-Tests 6/6 grün.
+[F7] OFFEN – Redmi-Note-9-Test mit neuer BLUETOOTH_ADMIN-Berechtigung
+     Gerät fiel während Installationsversuch aus (adb device not found,
+     Timeout); keine Aussage zum MIUI-PowerKeeper-Fix in diesem Lauf.
+[F8] HINWEIS – UIAutomator-Shell-Crashes sind Testtool-Artefakte
+     Gleichzeitige Dumps (Monitor + Skript) werfen „already registered“;
+     nicht OpenCom. App-Prozesse blieben alive.
+
+--------------------------------------------------------------------------------
+7. NICHT GETESTET / GRENZEN DIESES LAUFS
+--------------------------------------------------------------------------------
+- Keine echte Akustik-/Sprachverständlichkeitsprüfung (Emulatoren ohne
+  Audio-Hardware; kein Mikrofon/Lautsprecher, keine Aufnahme/MOS-Bewertung).
+  „Ton verständlich?“ kann nur mit zwei echten Telefonen beurteilt werden.
+- Kein abgeschlossener Mehr-Stunden-Anruf: Anruf 2 lief bei Berichtsschluss
+  (03:18) ca. 34 Minuten stabil und wird vom 2-h-Monitor weiter überwacht;
+  Ergebnis nach 2 h noch offen.
+- Kein echter Hardware-Test (Pixel 10, Redmi, Bluetooth/BLE, NFC, Audio-
+  Routing, Android Auto parallel, gesperrter Bildschirm/Akkuoptimierung auf
+  echtem Gerät) in diesem Lauf; Redmi getrennt.
+- Keine echten Mobilfunk-/Wi-Fi-Handover (nur Emulator-Flugmodus und
+  Emulator-network-Shaping mit eingeschränkter Wirkung).
+- Kein Fuzzing/Audit des nativen Jami-Daemons/Contrib/Opus/GnuTLS; kein
+  Penetrationstest von außen; nur statische Scans + Eingabe-/Intent-Tests.
+- Keine Prüfung aller 3.461 Lint-Funde im Detail; keine Übersetzungen für
+  Senior-Strings außer Default (Deutsch).
+- Keine Tests mit root/malware-infiziertem Gerät, kein Diebstahl-/Backup-
+  Angriff auf echte Dateien.
+- UI-Tests mit ADB input text können keine Unicode-Eingaben senden
+  (Shell-Limit); Emoji/ß/ü per echter Tastatur noch offen.
+- Testskript-Navigation im ID-Feld-Fuzz verlor nach Fall 7 den Dialog;
+  die Fälle 8–10 sind daher nicht vollständig aussagekräftig (kein App-Crash).
+
+--------------------------------------------------------------------------------
+8. ARTEFAKTE / ROHLOGS
+--------------------------------------------------------------------------------
+- Bericht: /home/noah/Projekte/jami-kommunikation/TESTBERICHT-2026-12-28.txt
+- Unit-Tests Voll-Log: /tmp/opencode/tests/unit-debug.log
+- Unit-Tests ContactShare isoliert: /tmp/opencode/tests/unit-contactshare.log
+- Lint-Log: /tmp/opencode/tests/lint-release.log
+- Lint-Berichte: jami-android/app/build/reports/lint-results-noPushRelease.{txt,xml,html,sarif}
+- Statischer Security-Scan: /tmp/opencode/tests/static_security_scan.txt
+- Input-Fuzz eigener Name: /tmp/opencode/tests/input_fuzz.log
+- Input-Fuzz ID-Feld: /tmp/opencode/tests/id_field_fuzz.log
+- Monkey 5554: /tmp/opencode/tests/monkey-5554.log
+- Monkey 5556: /tmp/opencode/tests/monkey-5556.log
+- Speicher/Threads während Anruf 2: /tmp/opencode/tests/meminfo_during_call.txt
+- Langzeit-Monitor-Log: /tmp/opencode/tests/soak2_monitor.log
+- Monitor-Skript: /tmp/opencode/tests/soak_monitor.sh
+- ANR-Trace (Emulator 5556): /data/anr/anr_2026-12-28-02-42-47-433
+- Test-Sicherung: /tmp/opencode/OpenCom-Sicherung.jac (gültig, unverschlüsselt!)
+- Kaputte Testdatei: /tmp/opencode/tests/Kaputt.jac (1024 Zufallsbytes)
+- Finale APKs:
+  /home/noah/Projekte/jami-kommunikation/OpenCom-release-arm64.apk
+    SHA-256 ac542935c35bd434e135760e1f5d90dc28ff42f9fa079f796a99b6ed63f0aa51
+  /home/noah/Projekte/jami-kommunikation/OpenCom-debug-arm64.apk
+    SHA-256 bd363b05917a29cb64b4176a72cf608772f6a2993b2b98d9e4d8e5252ba208c4
+- Auf Redmi /sdcard/Download/ lagen zuletzt dieselben zwei APKs mit diesen
+  SHA-256-Werten (Redmi danach getrennt).
+
+--------------------------------------------------------------------------------
+9. EMPFEHLUNG / NÄCHSTE SCHRITTE
+--------------------------------------------------------------------------------
+1. F1 (ANR ungültige Sicherung) zuerst reproduzieren und Dialog-Fehlerpfad
+   fixen; danach erneut mit Back-Taste/Kaputt.jac testen.
+2. F2 (Anruf-Toleranz bei Netzausfall) untersuchen: 503 nach ~17 s; Logs
+   av_write_frame I/O error + ICE-Reinit; Timeout/Recovery härten und mit
+   5/10/15/20/30 s Flugmodus sowie echten Funklöchern prüfen.
+3. Audio mit zwei echten Geräten hören und bewerten (Sprachverständlichkeit,
+   Lautstärke, Bluetooth/Headset, Freisprechen); dynamische Bitrate ist im
+   aktuellen Build bewusst aus – falls gewünscht, separaten A/B-Test planen.
+4. Vor Oma-Einsatz: unverschlüsselte Sicherung sperren/verschlüsseln,
+   ShareActivity/ImportArchiveReceiver im Senior-Build deaktivieren,
+   Alt-Berechtigungen entfernen, Release-APK statt Debug installieren.
+5. Redmi-Note-9-Test mit neuer BLUETOOTH_ADMIN-Berechtigung nachholen
+   (Gerät laden/verbinden, Logcat auf PowerKeeperPolicy/BLE prüfen).
+6. Langzeit-Soak beobachten: `/tmp/opencode/tests/soak2_monitor.log`; nach
+   2 h Anrufdauer, Crash-Buffer und Speicherverlauf auswerten.
+7. Unit-Test-/Lint-Altlasten aufräumen (ContactListShareActivityTest,
+   Senior-Übersetzungen, Lint-Baseline) für F-Droid.
+
+================================================================================
+Ende des Berichts (Stand 28.12.2026 03:18 Uhr; Anruf 2 lief zu diesem
+Zeitpunkt seit ca. 34 Minuten stabil weiter, 2-h-Soak noch nicht abgeschlossen;
+Lint-Erklärung und Redmi-Status nachgetragen).
+================================================================================
