@@ -284,6 +284,9 @@ class SeniorHomeActivity : AppCompatActivity() {
             mAccountService.currentAccount?.let { showCallHistoryDialog(it) }
         }
         binding!!.seniorShowId.setOnClickListener { showMyIdDialog() }
+        binding!!.seniorHelp.setOnClickListener {
+            startActivity(Intent(this, SeniorHelpActivity::class.java))
+        }
         binding!!.seniorNameButton.setOnClickListener { showChangeOwnNameDialog(false) }
         binding!!.seniorRetryButton.setOnClickListener {
             accountCreationFailed = false
@@ -416,15 +419,19 @@ class SeniorHomeActivity : AppCompatActivity() {
         b.seniorRemoveContact.textSize = 19f
         b.seniorCallHistory.textSize = 18f
         b.seniorShowId.textSize = 18f
+        b.seniorHelp.textSize = 18f
         b.seniorCallHistory.maxLines = 1
         b.seniorShowId.maxLines = 1
+        b.seniorHelp.maxLines = 1
         b.seniorCallHistory.setPadding(dp(8), 0, dp(8), 0)
         b.seniorShowId.setPadding(dp(8), 0, dp(8), 0)
+        b.seniorHelp.setPadding(dp(8), 0, dp(8), 0)
         b.seniorAddContact.cornerRadius = dp(18)
         b.seniorGroupCall.cornerRadius = dp(16)
         b.seniorRemoveContact.cornerRadius = dp(16)
         b.seniorCallHistory.cornerRadius = dp(16)
         b.seniorShowId.cornerRadius = dp(16)
+        b.seniorHelp.cornerRadius = dp(16)
         fun setButtonHeight(v: View, heightDp: Int, topMarginDp: Int) {
             val lp = v.layoutParams as? LinearLayout.LayoutParams ?: return
             lp.height = dp(heightDp)
@@ -444,6 +451,7 @@ class SeniorHomeActivity : AppCompatActivity() {
             rowLp.topMargin = dp(4)
             row.layoutParams = rowLp
         }
+        setButtonHeight(b.seniorHelp, 48, 4)
         (b.seniorAddContact.parent as? LinearLayout)?.setPadding(side, dp(4), side, dp(8))
         (b.seniorEmptyHint.parent as? View)?.setPadding(side, dp(8), side, dp(8))
         b.seniorEmptyHint.textSize = 21f
@@ -1623,7 +1631,7 @@ class SeniorHomeActivity : AppCompatActivity() {
             setTextColor(getColor(R.color.senior_green))
             gravity = Gravity.CENTER
         })
-        val add = bigButton(getString(R.string.senior_add_contact), R.color.senior_green, 84f, 26f)
+        val add = bigButton(getString(R.string.senior_add_contact), R.color.senior_primary, 84f, 26f)
         add.setOnClickListener { confirmAddNearbyPeer(account, peer) }
         card.addView(add, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2837,7 +2845,7 @@ class SeniorHomeActivity : AppCompatActivity() {
         }
         addDialogButtonRow(
             container,
-            getString(R.string.senior_id_dialog_copy), R.color.senior_green,
+            getString(R.string.senior_id_dialog_copy), R.color.senior_primary,
             {
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("OpenCom-ID", displayId))
@@ -2932,7 +2940,7 @@ class SeniorHomeActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(12) })
-        addDialogButton(container, getString(R.string.senior_backup_export), R.color.senior_green, 82f, 25f) {
+        addDialogButton(container, getString(R.string.senior_backup_export), R.color.senior_primary, 82f, 25f) {
             val account = mAccountService.currentAccount
             if (account == null) return@addDialogButton
             if (account.hasPassword()) {

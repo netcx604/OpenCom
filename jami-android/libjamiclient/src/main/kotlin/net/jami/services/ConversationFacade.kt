@@ -600,6 +600,15 @@ class ConversationFacade(
             else mAccountService.setMessageDisplayed(txt.account, uri, txt.messageId!!)
         }
 
+        val requesterName = HelpRequest.requesterName(txt.body)
+        if (requesterName != null) {
+            val conversation = mAccountService.getAccount(accountId)?.getByUri(uri)
+            if (conversation != null) {
+                mNotificationService.showHelpRequestNotification(conversation, requesterName)
+                return
+            }
+        }
+
         startConversation(accountId, uri).subscribe(mNotificationService::showTextNotification)
     }
 

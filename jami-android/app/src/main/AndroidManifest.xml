@@ -156,6 +156,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
             android:exported="false"
             android:theme="@style/Theme.OpenCom.Senior" />
         <activity
+            android:name=".senior.SeniorHelpActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.OpenCom.Senior" />
+        <activity
             android:name=".client.HomeActivity"
             android:configChanges="screenSize|screenLayout|smallestScreenSize|orientation"
             android:exported="true"

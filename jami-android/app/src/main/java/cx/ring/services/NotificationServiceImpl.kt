@@ -1112,6 +1112,34 @@ class NotificationServiceImpl(
         notificationManager.cancel(getIncomingTrustNotificationId(accountID))
     }
 
+    override fun showHelpRequestNotification(conversation: Conversation, requesterName: String?) {
+        val notificationId = getHelpRequestNotificationId(conversation.accountId)
+        mContactService.getLoadedConversation(conversation)
+            .observeOn(Schedulers.computation())
+            .subscribe({ cvm ->
+                val name = requesterName?.takeIf { it.isNotBlank() }
+                    ?: cvm.uriTitle.ifBlank { cvm.title }
+                val message = mContext.getString(R.string.senior_help_notification_message, name)
+                val intent = Intent(Intent.ACTION_VIEW)
+                    .setClass(mContext, HomeActivity::class.java)
+                    .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                val builder = NotificationCompat.Builder(mContext, NOTIF_CHANNEL_HELP_REQUEST)
+                    .setSmallIcon(R.drawable.ic_ring_logo_white)
+                    .setContentTitle(mContext.getString(R.string.senior_help_notification_title, name))
+                    .setContentText(message)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setDefaults(NotificationCompat.DEFAULT_ALL)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                    .setAutoCancel(true)
+                    .setContentIntent(PendingIntent.getActivity(mContext, random.nextInt(), intent, ContentUri.immutable()))
+                    .setColor(ResourcesCompat.getColor(mContext.resources, R.color.color_primary_dark, null))
+                cvm.getContact()?.let { contact -> getContactPicture(contact)?.let { builder.setLargeIcon(it) } }
+                notificationManager.notify(notificationId, builder.build())
+            }) { e: Throwable -> Log.w(TAG, "error showing help request notification", e) }
+    }
+
     override fun tryCancelCallNotification(): Boolean = synchronized(currentCalls) {
         if (currentCalls.isNotEmpty()) {
             false
@@ -1139,6 +1167,10 @@ class NotificationServiceImpl(
 
     private fun getIncomingTrustNotificationId(accountId: String): Int {
         return (NOTIF_TRUST_REQUEST + accountId).hashCode()
+    }
+
+    private fun getHelpRequestNotificationId(accountId: String): Int {
+        return (NOTIF_HELP_REQUEST + accountId).hashCode()
     }
 
     private fun getTextNotificationId(accountId: String, contact: net.jami.model.Uri): Int {
@@ -1217,12 +1249,14 @@ class NotificationServiceImpl(
         private val TAG = NotificationServiceImpl::class.java.simpleName
         private const val NOTIF_MSG = "MESSAGE"
         private const val NOTIF_TRUST_REQUEST = "TRUST REQUEST"
+        private const val NOTIF_HELP_REQUEST = "HELP REQUEST"
         private const val NOTIF_FILE_TRANSFER = "FILE_TRANSFER"
         private const val NOTIF_CHANNEL_CALL_IN_PROGRESS = "current_call"
         private const val NOTIF_CHANNEL_MISSED_CALL = "missed_calls"
         private const val NOTIF_CHANNEL_INCOMING_CALL = "incoming_call2"
         private const val NOTIF_CHANNEL_MESSAGE = "messages"
         private const val NOTIF_CHANNEL_REQUEST = "requests"
+        private const val NOTIF_CHANNEL_HELP_REQUEST = "help_requests"
         private const val NOTIF_CHANNEL_FILE_TRANSFER = "file_transfer"
         const val NOTIF_CHANNEL_PUSH_SYNC = "sync_channel"
         const val NOTIF_CHANNEL_SYNC = "sync"
@@ -1295,6 +1329,18 @@ class NotificationServiceImpl(
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 lockscreenVisibility = Notification.VISIBILITY_SECRET
+                enableVibration(true)
+                setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION), soundAttributes)
+            })
+
+            // Help requests ("Hilfe holen")
+            notificationManager.createNotificationChannel(NotificationChannel(
+                NOTIF_CHANNEL_HELP_REQUEST,
+                context.getString(R.string.senior_help_channel_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = context.getString(R.string.senior_help_channel_description)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 enableVibration(true)
                 setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION), soundAttributes)
             })

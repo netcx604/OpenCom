@@ -36,6 +36,7 @@ interface NotificationService {
     fun cancelAll()
     fun showIncomingTrustRequestNotification(account: Account)
     fun cancelTrustRequestNotification(accountID: String)
+    fun showHelpRequestNotification(conversation: Conversation, requesterName: String?)
     fun showFileTransferNotification(conversation: Conversation, info: DataTransfer)
     fun handleDataTransferNotification(transfer: DataTransfer, conversation: Conversation, remove: Boolean)
     fun removeTransferNotification(accountId: String, conversationUri: Uri, fileId: String)
