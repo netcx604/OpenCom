@@ -339,3 +339,38 @@ APKs:
   SHA-256 cba2e63f5f3f3b8e01bef4a576b7977bf7a78812190e5964de0a3916d47e2d30
 - /tmp/opencode/OpenCom-526-x86_64-release.apk:
   SHA-256 f6781dbe9aaf29184441711e58d9b3017d9bed1de8bde2315828fd4022df9644
+
+
+================================================================================
+NACHTRAG: Version 527 / 20270101-05 – FCM aktiviert und Ende-zu-Ende getestet
+================================================================================
+Änderungen:
+- google-services.json (Jami-kompatible Firebase-Konfiguration, Projekt
+  "gnu-ring", Sender 46459832812) liegt lokal unter jami-android/app/ und wird
+  per google-services-Plugin verarbeitet; die Datei bleibt per .gitignore außerhalb
+  des Git-Repos. Das Release-APK enthält die generierten Firebase-Ressourcen.
+- Ohne lokale google-services.json baut die App weiter im FGS-Fallback; Geräte
+  ohne Google Play Services nutzen unverändert FGS/Keepalive.
+- VersionCode 527 / VersionName 20270101-05.
+
+Tests (Emulatoren x86_64, Release 527):
+- Pixel_10 (GMS): "Google Play services + Firebase available -> using FCM push",
+  FCM-Token erhalten, "Connection mode: FCM push", echte Push-Nachrichten vom
+  Jami-Proxy (from=46459832812) empfangen.
+- Hintergrund: App im Hintergrund -> Konten nach Grace deaktiviert; Anruf vom
+  zweiten Emulator (nudgebox_api35, kein GMS, FGS-Modus) -> FCM-High-Priority-
+  Push weckt App, Konten wiederhergestellt, "New incoming call"/RINGING,
+  Notification incoming_call2 "Eingehender Anruf von Enkel".
+- Prozess-Kill: Nach kill -9 im Hintergrund startet ein Anruf den Prozess per
+  FCM neu, Push wird verarbeitet, Anruf kommt an (Notification incoming_call2).
+- nudgebox_api35 (kein GMS, mit derselben google-services.json): "Google Play
+  services unavailable (status=9) -> foreground service fallback".
+- Unit-Tests: 199 Tests, 196 grün, 3 bekannte Fehler (2x ContactListShareActivityTest,
+  1x PortableSettingsBackupTest Java-21-Umgebung).
+
+APKs:
+- VersionCode 527 / VersionName 20270101-05, v2-signiert.
+- OpenCom-release-arm64.apk / OpenCom-release-arm64-527.apk:
+  SHA-256 39822bd811c8886665dff40f3bf249cb475d79d929a562c9b27e4925113b4fe9
+- /tmp/opencode/OpenCom-527-x86_64-release.apk:
+  SHA-256 3ede576e64e4ac326984c70e293cb27aa5187484a2c44e998899dde09d8585e3
