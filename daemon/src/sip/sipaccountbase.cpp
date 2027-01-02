@@ -134,7 +134,7 @@ SIPAccountBase::loadConfig()
                                                          turnParams,
                                                          conf.turnEnabled);
     }
-    turnCache_->reconfigure(turnParams, conf.turnEnabled);
+    turnCache_->reconfigure(turnParams, isTurnCacheEnabled());
 }
 
 std::map<std::string, std::string>

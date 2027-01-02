@@ -103,6 +103,13 @@ public:
 
     virtual bool isStunEnabled() const { return false; }
 
+    /**
+     * Whether the TURN server cache should resolve/test the configured TURN server.
+     * Accounts that run without a DHT proxy in an offline/local network override this
+     * to avoid a blocking DNS resolution on the daemon thread.
+     */
+    virtual bool isTurnCacheEnabled() const { return config().turnEnabled; }
+
     virtual pj_uint16_t getStunPort() const { return 0; };
 
     virtual std::string getDtmfType() const { return config().dtmfType; }

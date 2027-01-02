@@ -53,5 +53,23 @@ object NetworkUtils {
         return info != null && info.type != ConnectivityManager.TYPE_MOBILE
     }
 
+    /**
+     * True when the active network is validated by Android's connectivity check and can reach
+     * the internet. An isolated LAN/Wi-Fi hotspot is connected but not validated.
+     */
+    fun hasValidatedInternet(context: Context): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot check validated internet", e)
+            false
+        }
+    }
+
     const val TAG = "NetworkUtils"
 }

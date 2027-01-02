@@ -2199,8 +2199,20 @@ JamiAccount::doRegister_()
             }
         }
 
-        for (const auto& bootstrap : loadBootstrap())
+        for (const auto& bootstrap : loadBootstrap()) {
+            // Without a DHT proxy (offline/local mode) the default public bootstrap node is
+            // unreachable. Trying to resolve it can block the DHT thread for a long DNS
+            // timeout; local peer discovery is used instead. Keep custom bootstrap entries.
+            if (not conf.proxyEnabled and bootstrap == DHT_DEFAULT_BOOTSTRAP)
+                continue;
             dht_->bootstrap(bootstrap);
+        }
+        if (not conf.proxyEnabled) {
+            // Local peer discovery normally relies on DHT status transitions for its retry
+            // timer. Without an internet bootstrap node there may be no transition, so kick
+            // connectivityChanged() once to start the periodic multicast discovery retries.
+            dht_->connectivityChanged();
+        }
 
         if (conf.dhtProxyServerEnabled) {
             dht::ProxyServerConfig proxyConfig;

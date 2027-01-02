@@ -2,7 +2,7 @@
 
 Basis: `/home/noah/Dokumente/App/Plan.txt` (Stand 26.12.2026)
 
-## Aktueller Stand (Version 529 / 20270101-07)
+## Aktueller Stand (Version 530 / 20270102-01)
 
 **Zweck:** Einfache Sprachkommunikation zwischen Oma und Opa im umgebauten VW Caddy (Rollstuhl-Einstieg über den Kofferraum), ohne dass der Anrufton über Android Auto läuft. Die App ist bewusst als sehr einfache Telefon-Oberfläche gebaut, nicht als allgemeine Jami-App.
 
@@ -13,11 +13,11 @@ Basis: `/home/noah/Dokumente/App/Plan.txt` (Stand 26.12.2026)
 - **Dialoge/Begriffe:** „Meine Nummer“ (Kurz-Nummer, QR-Code, Kopieren/Teilen, Name ändern), **„Helfer-Einstellungen“** für Sprache, Akku & Hintergrund, Gerät wechseln. Keine technischen „ID“-Bezeichnungen mehr in der Oberfläche (DE + EN angepasst).
 - **Große Systemschrift:** Die Senior-Activities begrenzen die effektive System-Schriftgröße auf max. 1,3× (die App bringt bereits sehr große Basisschrift mit). Alle Home-, Hilfe-, Anruf-, NFC-/QR-Buttons und Dialoge nutzen `wrap_content`/`minHeight` statt fester Höhen; Labels dürfen umbrechen. Auf Emulatoren mit Systemschrift 2,0× bleiben alle Texte lesbar und ungekürzt.
 - **Hintergrund/Push:** **FCM ist im Release-Build aktiv.** `jami-android/app/google-services.json` liegt lokal (per `.gitignore` nicht im Git) mit der zum öffentlichen Jami-Proxy passenden Firebase-Konfiguration (offizielles Jami-Projekt `gnu-ring`, Vorlage `google-services.json.example`). Auf Geräten mit Google Play Services wird ein echtes FCM-Token erzeugt und an den DHT-Proxy gemeldet; Push-Wakeups wecken die App aus dem Hintergrund (auch nach Prozess-Kill) und reaktivieren die Konten. Geräte ohne Google Play Services (z. B. Huawei ohne GMS) nutzen weiterhin den Foreground-Service-/Keepalive-Fallback; ebenso ein frischer Clone ohne `google-services.json`. OEM-Erkennung nur für Akku-/Autostart-Hinweise.
-- **Aktuelle APKs:** `OpenCom-release-arm64.apk` / `OpenCom-release-arm64-529.apk`, SHA-256 `6c2601297e9c8fdc2f966ea71e221c0f424d6f9f1f70719c649558fc54d45b44`; x86_64-Test `/tmp/opencode/OpenCom-529-x86_64-release.apk`, SHA-256 `d6ac9fc916a5f5ed86f28214a91b5d23107de15e6076468dfc80ffad9f0b6835`.
-- **App-Commit:** `233b503` (Version 529); Detailbericht: `TESTBERICHT-2027-01-01.txt`.
+- **Aktuelle APKs:** `OpenCom-release-arm64.apk` / `OpenCom-release-arm64-530.apk`, SHA-256 `528c2b308f20d97d537f8771c78ca731ff9afbfe72fd4e4de9f7a262c0f5e767`; x86_64-Test `/tmp/opencode/OpenCom-530-x86_64-release.apk`, SHA-256 `c0067c869944738668439161c3a14f05742faae4a8f647666a600cadbcd93b3d`.
+- **App-Commit:** Version 530 (siehe Git-Historie); vorheriger Detailbericht: `TESTBERICHT-2027-01-01.txt`.
 - **GitHub:** `https://github.com/netcx604/OpenCom` (Branch `main`); dort liegen jetzt auch das OpenCom-`README.md` und die Doku unter `docs/` (`docs/OPENCOM.md`, Testberichte, Upstream-Jami-README).
 
-> Hinweis: Die folgenden Abschnitte sind chronologische Entwicklungsnotizen. Ältere Bezeichnungen (z. B. „Meine ID zeigen“, „Kontakte verwalten“, „Bereit“) und frühere „kein FCM“-Aussagen beschreiben den Stand ihrer jeweiligen Version; maßgeblich ist der aktuelle Stand oben sowie die Abschnitte zu Version 525 und 526 am Ende.
+> Hinweis: Die folgenden Abschnitte sind chronologische Entwicklungsnotizen. Ältere Bezeichnungen (z. B. „Meine ID zeigen“, „Kontakte verwalten“, „Bereit“) und frühere „kein FCM“-Aussagen beschreiben den Stand ihrer jeweiligen Version; maßgeblich ist der aktuelle Stand oben sowie der jeweils neueste Versionsabschnitt am Ende.
 
 ## Entscheidung
 
@@ -705,3 +705,25 @@ Der zweite Versuch scheiterte im OpenDHT-Contrib-Build: Das systemweite CMake 4.
   - `font_scale=2.0` (effektiv 1,3×): Kontakt-Kachel 64 px und vollständig lesbar („Oma / Anrufen“), „Letzte Anrufe“ 48 px, „Meine Nummer“ bricht zweizeilig auf 58 px um, kein Text abgeschnitten.
   - Unit-Tests: 199 Tests, 196 grün, dieselben 3 bekannten Umgebungsfehler.
 - **APKs:** VersionCode 529 / VersionName 20270101-07, v2-signiert, FCM aktiv. ARM64: `OpenCom-release-arm64.apk` / `OpenCom-release-arm64-529.apk`, SHA-256 `6c2601297e9c8fdc2f966ea71e221c0f424d6f9f1f70719c649558fc54d45b44`. x86_64-Test: `/tmp/opencode/OpenCom-529-x86_64-release.apk`, SHA-256 `d6ac9fc916a5f5ed86f28214a91b5d23107de15e6076468dfc80ffad9f0b6835`.
+
+
+## Schneller Offline-/LAN-Start ohne Internet (Version 530 / 20270102-01)
+
+- **Beobachtung:** In einem isolierten WLAN/LAN ohne Internet zeigte OpenCom erst nach ca. 2 Minuten „Anrufe möglich“; danach funktionierten Anrufe.
+- **Ursachen:**
+  - Im lokalen DHT-Modus (`proxyEnabled=false`) versuchte der Daemon weiterhin, `turn.jami.net` aufzulösen (`TurnCache`). Bei nicht erreichbarem DNS blockierte die synchrone Auflösung den Daemon-Thread (im Pixel-Log ca. 17 s pro Konto-Start; je nach DNS-Timeout deutlich länger).
+  - Zusätzlich wurde `bootstrap.jami.net` auch im Offline-Modus aufgelöst/angepingt; ohne Bootstrap-Statuswechsel lief der lokale Multicast-Retry-Timer der Peer-Erkennung nicht zuverlässig an (Backoff 10+20+40+60 s ≈ 2 Minuten).
+  - Android-WLAN filtert Multicast ohne gehaltenen `WifiManager.MulticastLock`; die lokale DHT-Erkennung konnte dadurch Pakete verlieren.
+  - Neu angelegte/importierte Konten erhielten offline zunächst `proxyEnabled=true`, weil der Netzwerkmodus vor der Kontoanlage ermittelt wurde.
+- **Fix:**
+  - `SIPAccountBase`/`JamiAccount`: TURN-Auflösung wird im lokalen Modus (`proxyEnabled=false`) übersprungen.
+  - `JamiAccount::doRegister_`: Standard-Bootstrap `bootstrap.jami.net` wird im lokalen Modus ausgelassen (benutzerdefinierte Bootstrap-Einträge bleiben erhalten) und `dht_->connectivityChanged()` stößt den lokalen Peer-Discovery-Timer an.
+  - `DaemonNetworkMonitor`: hält im lokalen Modus `MulticastLock` `opencom-local-dht` (Freigabe bei DHT-Proxy-Modus/Stop), beobachtet die Kontoliste und wendet den erkannten Modus auch auf neu angelegte/importierte Konten an.
+  - `NetworkUtils.hasValidatedInternet()` zentralisiert die Prüfung; Kontoanlage/-import im Senior-Modus setzt `PROXY_ENABLED` passend zum validierten Internet.
+- **Tests (zwei Android-16-x86_64-Emulatoren, gemeinsames virtuelles WLAN 10.0.2.16/17, Internet per iptables blockiert, DNS verworfen, Mobilfunk aus, WLAN unvalidiert):**
+  - Frische Offline-Einrichtung auf beiden Emulatoren: kein `Using proxy`, keine TURN-Auflösung im lokalen Modus, `MulticastLock` gesetzt; „Anrufe möglich“ nach ca. 1,7–3,7 s inkl. frischer Kontoanlage bzw. 0,7 s nach Kaltstart mit bestehendem Konto (vorher bis zu ~2 min).
+  - Wechsel online → offline: 0,13 s nach Netzwerkwechsel wieder `REGISTERED`/„Anrufe möglich“; Wechsel offline → online: DHT-Proxy aktiv, `MulticastLock` freigegeben, „Anrufe möglich“ in < 1 s.
+  - Offline-Anruf: Kontakt per BLE-Nähe gekoppelt, Anruf angenommen, beide Seiten „Verbunden“ mit laufender Gesprächsdauer, sauberes Auflegen.
+  - Unit-Tests: 199 Tests, 196 grün, dieselben 3 bekannten Umgebungsfehler (2× `ContactListShareActivityTest`, 1× `PortableSettingsBackupTest`).
+  - **Grenzen:** Auf physischen Geräten (Pixel 10/Huawei/Redmi) noch nicht mit Version 530 gegengeprüft; echte WLAN-Multicast-Filterung und OEM-Akkuverhalten müssen dort noch bestätigt werden.
+- **APKs:** VersionCode 530 / VersionName 20270102-01, v2-signiert, FCM aktiv. ARM64: `OpenCom-release-arm64.apk` / `OpenCom-release-arm64-530.apk`, SHA-256 `528c2b308f20d97d537f8771c78ca731ff9afbfe72fd4e4de9f7a262c0f5e767`. x86_64-Test: `/tmp/opencode/OpenCom-530-x86_64-release.apk`, SHA-256 `c0067c869944738668439161c3a14f05742faae4a8f647666a600cadbcd93b3d`.

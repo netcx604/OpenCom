@@ -69,6 +69,7 @@ import cx.ring.service.DaemonKeepAlive
 import cx.ring.utils.AndroidFileUtils
 import cx.ring.utils.ConversationPath
 import cx.ring.utils.DeviceUtils
+import cx.ring.utils.NetworkUtils
 import dagger.hilt.android.AndroidEntryPoint
 import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.disposables.CompositeDisposable
@@ -1038,7 +1039,8 @@ class SeniorHomeActivity : AppCompatActivity() {
                 details[ConfigKey.ACCOUNT_PEER_DISCOVERY.key] = AccountConfig.TRUE_STR
                 details[ConfigKey.ACCOUNT_DISCOVERY.key] = AccountConfig.TRUE_STR
                 details[ConfigKey.ACCOUNT_PUBLISH.key] = AccountConfig.TRUE_STR
-                details[ConfigKey.PROXY_ENABLED.key] = AccountConfig.TRUE_STR
+                details[ConfigKey.PROXY_ENABLED.key] =
+                    if (NetworkUtils.hasValidatedInternet(this@SeniorHomeActivity)) AccountConfig.TRUE_STR else AccountConfig.FALSE_STR
                 details[ConfigKey.DHT_PUBLIC_IN.key] = AccountConfig.FALSE_STR
                 details[ConfigKey.VIDEO_ENABLED.key] = AccountConfig.FALSE_STR
                 addPushDetailsIfAvailable(details)
@@ -3172,7 +3174,8 @@ class SeniorHomeActivity : AppCompatActivity() {
                     details[ConfigKey.ACCOUNT_PEER_DISCOVERY.key] = AccountConfig.TRUE_STR
                     details[ConfigKey.ACCOUNT_DISCOVERY.key] = AccountConfig.TRUE_STR
                     details[ConfigKey.ACCOUNT_PUBLISH.key] = AccountConfig.TRUE_STR
-                    details[ConfigKey.PROXY_ENABLED.key] = AccountConfig.TRUE_STR
+                    details[ConfigKey.PROXY_ENABLED.key] =
+                        if (NetworkUtils.hasValidatedInternet(this@SeniorHomeActivity)) AccountConfig.TRUE_STR else AccountConfig.FALSE_STR
                     details[ConfigKey.DHT_PUBLIC_IN.key] = AccountConfig.FALSE_STR
                     details[ConfigKey.VIDEO_ENABLED.key] = AccountConfig.FALSE_STR
                     addPushDetailsIfAvailable(details)

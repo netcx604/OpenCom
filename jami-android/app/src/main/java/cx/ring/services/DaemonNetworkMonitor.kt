@@ -24,10 +24,14 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
+import cx.ring.utils.NetworkUtils
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
+import io.reactivex.rxjava3.disposables.Disposable
 import net.jami.services.AccountService
 import net.jami.services.CallService
 import net.jami.services.HardwareService
@@ -50,6 +54,8 @@ internal class DaemonNetworkMonitor(
     private var networkNotifyScheduled = false
     private var lastDefaultTransports: Int? = null
     private var proxyModeApplied: Boolean? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
+    private var accountsDisposable: Disposable? = null
     private val connectivityChecker = Runnable { updateConnectivityState() }
     private val notifyNetworkInterfaceChanged = Runnable {
         networkNotifyScheduled = false
@@ -148,6 +154,15 @@ internal class DaemonNetworkMonitor(
             addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
         })
         receiverRegistered = true
+        // Accounts loaded/created after the initial network check (for example a fresh
+        // installation in an offline LAN) must receive the already detected proxy mode too.
+        accountsDisposable = accounts.observableAccountList
+            .observeOn(AndroidSchedulers.mainThread())
+            .subscribe({ list ->
+                val mode = proxyModeApplied ?: return@subscribe
+                Log.i(TAG, "Accounts changed (${list.size}) — re-applying ${if (mode) "DHT proxy" else "local DHT"} mode")
+                accounts.setProxyEnabled(mode)
+            }, { e -> Log.w(TAG, "Cannot observe accounts", e) })
         updateConnectivityState()
         try {
             context.getSystemService(ConnectivityManager::class.java)?.let {
@@ -195,6 +210,9 @@ internal class DaemonNetworkMonitor(
         cancelNetworkDeactivation()
         cancelScheduledNetworkNotify()
         handler.removeCallbacks(connectivityChecker)
+        accountsDisposable?.dispose()
+        accountsDisposable = null
+        setMulticastLock(false)
     }
 
     private fun cancelNetworkDeactivation() {
@@ -214,24 +232,38 @@ internal class DaemonNetworkMonitor(
         networkNotifyScheduled = false
     }
 
-    private fun hasValidatedInternet(): Boolean {
-        return try {
-            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
-            val network = cm.activeNetwork ?: return false
-            val caps = cm.getNetworkCapabilities(network) ?: return false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        } catch (e: Exception) {
-            Log.w(TAG, "Cannot check validated internet", e)
-            false
-        }
-    }
+    private fun hasValidatedInternet(): Boolean = NetworkUtils.hasValidatedInternet(context)
 
     private fun applyProxyMode(enabled: Boolean) {
         if (proxyModeApplied == enabled) return
         proxyModeApplied = enabled
         Log.i(TAG, "Switching accounts to ${if (enabled) "DHT proxy" else "local DHT node"} mode")
+        // Local DHT/account discovery uses multicast. Android Wi-Fi filters multicast unless the
+        // app holds a MulticastLock, which otherwise delays LAN pairing by the peer-discovery
+        // backoff (up to ~2 minutes). Only keep the lock while local discovery is needed.
+        setMulticastLock(!enabled)
         accounts.setProxyEnabled(enabled)
+    }
+
+    private fun setMulticastLock(enabled: Boolean) {
+        try {
+            if (enabled) {
+                if (multicastLock == null) {
+                    val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    multicastLock = wifi?.createMulticastLock("opencom-local-dht")?.apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+                }
+            } else {
+                multicastLock?.let { lock ->
+                    if (lock.isHeld) lock.release()
+                }
+                multicastLock = null
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot update multicast lock", e)
+        }
     }
 
     private fun updateConnectivityState(isConnected: Boolean = preferences.hasNetworkConnected()) {

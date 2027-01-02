@@ -734,6 +734,11 @@ private:
 
     void doRegister_();
 
+    // In local/offline mode (DHT proxy disabled) the public TURN server is unreachable.
+    // Resolving turn.jami.net without internet can block the daemon thread for tens of
+    // seconds, delaying the "calls possible" state, so skip TURN resolution in that mode.
+    bool isTurnCacheEnabled() const override { return config().turnEnabled && config().proxyEnabled; }
+
     void lookupRegisteredName(const std::string& regName, const NameDirectory::Response& response);
     dht::DhtRunner::Config initDhtConfig(const JamiAccountConfig& conf);
     dht::DhtRunner::Context initDhtContext();
